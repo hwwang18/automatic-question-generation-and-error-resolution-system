@@ -67,10 +67,6 @@ def _source_text(blocks: list[ParsedBlock]) -> str:
     return "\n".join(lines)
 
 
-def _json_default(value: Any) -> str:
-    return str(value)
-
-
 class DefaultQuestionAuthor:
     """批量出题 + 四轴变式。"""
 
