@@ -62,6 +62,16 @@ def normalize(text: str) -> str:
     return normalized.lower()
 
 
+def _normalize_layout(text: str) -> str:
+    """只处理排版差异（NFKC + 去空白），保留标点。
+
+    ``exact`` 锚点的块内切片必须与 quote 逐字一致，仅容忍断行/空格差异，
+    不能像 ``normalize`` 那样把句末标点也忽略掉。
+    """
+    normalized = unicodedata.normalize("NFKC", text or "")
+    return "".join(ch for ch in normalized if not ch.isspace())
+
+
 def _longest_common_substring_length(left: str, right: str) -> int:
     """最长公共子串长度（选项与题干都很短，O(n*m) 足够）。"""
     if not left or not right:
@@ -106,7 +116,11 @@ def _evidence_error(
         return "Q2：引文的 start/end 超出文本块范围"
 
     slice_text = block.norm_text[evidence.start : evidence.end]
-    if normalize(slice_text) != normalize(evidence.quote):
+    if evidence.match == "exact":
+        offset_ok = _normalize_layout(slice_text) == _normalize_layout(evidence.quote)
+    else:
+        offset_ok = normalize(slice_text) == normalize(evidence.quote)
+    if not offset_ok:
         return "Q2：锚点偏移与 quote 不一致（偏移必须由代码计算）"
 
     anchor = locator.locate_quote(evidence.quote, blocks)

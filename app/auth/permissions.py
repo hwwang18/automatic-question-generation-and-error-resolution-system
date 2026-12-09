@@ -89,7 +89,7 @@ class DjangoAuthService:
             QuestionModel.objects.select_related("kp")
             .filter(
                 pk=q_id,
-                kp__class_id=class_id,
+                kp__classroom=class_id,
                 status="active",
             )
             .first()
@@ -104,7 +104,7 @@ class DjangoAuthService:
         self.get_authorized_class(account, class_id)
         question = (
             QuestionModel.objects.select_related("kp")
-            .filter(pk=q_id, kp__class_id=class_id)
+            .filter(pk=q_id, kp__classroom=class_id)
             .first()
         )
         if question is None:

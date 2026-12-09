@@ -39,7 +39,7 @@
           "page": 5,
           "block_id": "p5-b2",
           "start": 0,
-          "end": 31,
+          "end": 30,
           "quote": "模型在训练集上误差很低、在验证集上误差明显升高，称为过拟合。",
           "match": "exact",
           "occurrence": 0
@@ -72,7 +72,7 @@
         "page": 5,
         "block_id": "p5-b2",
         "start": 0,
-        "end": 31,
+        "end": 30,
         "quote": "模型在训练集上误差很低、在验证集上误差明显升高，称为过拟合。",
         "match": "exact",
         "occurrence": 0

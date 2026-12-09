@@ -25,7 +25,7 @@ import httpx
 
 from app.core.ids import new_run_id
 from app.core.schemas import TraceRecord
-from app.core.trace import JsonlTraceLogger, NullTraceLogger
+from app.core.trace import JsonlTraceLogger, NullTraceLogger, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +235,7 @@ class DeepSeekClient:
             latency_ms=round(latency_ms, 2),
             tokens=tokens,
             cost=round(tokens / 1000 * self.cost_per_1k_tokens, 6),
+            created_at=utcnow(),
         )
         self.trace.log(record)
 
@@ -336,6 +337,7 @@ class MockLLM:
             latency_ms=0.0,
             tokens=0,
             cost=0.0,
+            created_at=utcnow(),
         )
         self.trace.log(record)
         return copy.deepcopy(self.responses.get(module, {}))
