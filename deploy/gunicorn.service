@@ -1,0 +1,22 @@
+[Unit]
+Description=Courseware Quiz & Resolver Django Web App (Gunicorn)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/courseware/repo
+EnvironmentFile=/srv/courseware/.env
+ExecStart=/srv/courseware/venv/bin/gunicorn config.wsgi:application \
+    --bind 127.0.0.1:8000 \
+    --workers 3 \
+    --threads 2 \
+    --timeout 60 \
+    --access-logfile /srv/courseware/logs/gunicorn-access.log \
+    --error-logfile /srv/courseware/logs/gunicorn-error.log
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

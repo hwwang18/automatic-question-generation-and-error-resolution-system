@@ -49,6 +49,14 @@ def _fuzzy_align(norm_quote: str, norm_text: str) -> tuple[float, int, int]:
     if not norm_quote or not norm_text:
         return (0.0, 0, 0)
 
+    # 若整个 block 比 quote 还短，禁止使用 partial_ratio（避免短标题被长引文反向 100% 命中）
+    if len(norm_text) < len(norm_quote):
+        if _rf_fuzz is not None:
+            score = float(_rf_fuzz.ratio(norm_quote, norm_text)) / 100.0
+        else:
+            score = SequenceMatcher(None, norm_quote, norm_text, autojunk=False).ratio()
+        return (score, 0, len(norm_text))
+
     if _rf_fuzz is not None:
         alignment = _rf_fuzz.partial_ratio_alignment(norm_quote, norm_text)
         if alignment is None:

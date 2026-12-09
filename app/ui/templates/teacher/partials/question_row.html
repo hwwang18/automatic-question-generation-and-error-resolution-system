@@ -1,0 +1,44 @@
+<article id="question-row-{{ q.q_id }}" style="border:1px solid #ddd; padding:1rem; margin-bottom:1rem;">
+  <header>
+    <strong>{{ q.q_id }}</strong>（KP: {{ q.kp_id }}）
+    <span>状态：<code>{{ q.status }}</code></span>
+    {% if last_decision == "approved" %}
+      <span style="color:green;">[已抽检合格]</span>
+    {% elif last_decision == "rejected" %}
+      <span style="color:#b00020;">[已退回，停止新投放]</span>
+    {% endif %}
+  </header>
+
+  <p>{{ q.stem }}</p>
+  <ul>
+    {% for opt in q.options %}
+      <li>
+        <strong>{{ opt.id }}.</strong> {{ opt.text }}
+        {% if opt.id == q.answer %}<strong>（标准答案）</strong>{% endif %}
+        {% if opt.why_wrong %}<em> — 错因：{{ opt.why_wrong }}</em>{% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+
+  <blockquote>
+    原文依据（第 {{ q.evidence.page }} 页 / {{ q.evidence.block_id }} / {{ q.evidence.match }}）：
+    「{{ q.evidence.quote }}」
+  </blockquote>
+
+  <div>
+    <button hx-post="/teacher/classes/{{ classroom.class_id }}/questions/{{ q.q_id }}/review/"
+            hx-vals='{"decision": "approved"}'
+            hx-target="#question-row-{{ q.q_id }}"
+            hx-swap="outerHTML">
+      标记抽检合格
+    </button>
+    {% if q.status != "rejected" %}
+      <button hx-post="/teacher/classes/{{ classroom.class_id }}/questions/{{ q.q_id }}/review/"
+              hx-vals='{"decision": "rejected"}'
+              hx-target="#question-row-{{ q.q_id }}"
+              hx-swap="outerHTML">
+        退回题目（停止投放）
+      </button>
+    {% endif %}
+  </div>
+</article>

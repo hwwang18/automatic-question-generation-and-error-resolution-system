@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}班级聚合报告 - {{ classroom.name }}{% endblock %}
+
+{% block content %}
+<section>
+  <h1>班级聚合报告：{{ classroom.name }}</h1>
+  <p>班级人数：{{ report.students }} | 生成时间：{{ report.generated_at }}</p>
+  <p>
+    题目质量统计：待复核 {{ report.item_quality.needs_review|default:0 }} |
+    已退回 {{ report.item_quality.rejected|default:0 }} |
+    阻塞 {{ report.item_quality.blocked|default:0 }}
+  </p>
+
+  <h2>共性薄弱知识点（按薄弱度排序）</h2>
+  <table border="1" cellpadding="6" cellspacing="0">
+    <thead>
+      <tr>
+        <th>KP</th>
+        <th>名称</th>
+        <th>未消解比例</th>
+        <th>顽固比例</th>
+        <th>高频错选（教学信号）</th>
+        <th>课件页码</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in report.kp_weakness %}
+        <tr>
+          <td>{{ item.kp_id }}</td>
+          <td>{{ item.title }}</td>
+          <td>{{ item.unresolved_rate }}</td>
+          <td>{{ item.stubborn_rate }}</td>
+          <td><strong>{{ item.top_wrong_option|default:"—" }}</strong></td>
+          <td>{{ item.pages|join:", " }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="6">暂无作答聚合数据。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

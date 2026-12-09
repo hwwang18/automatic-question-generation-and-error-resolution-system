@@ -1,0 +1,17 @@
+# Ubuntu 24.04 Caddy HTTPS 入口配置（对应《项目概述》§12.3）
+# 将 {$SITE_ADDRESS} 替换为实际域名或局域网 IP（局域网自签证书用 tls internal）
+{$SITE_ADDRESS::443} {
+    tls internal
+
+    # 静态文件（Django collectstatic 输出）
+    handle_path /static/* {
+        root * /srv/courseware/staticfiles
+        file_server
+    }
+
+    # 严禁暴露私有课件上传目录 /srv/courseware/data/uploads
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-Proto https
+        header_up Host {host}
+    }
+}
