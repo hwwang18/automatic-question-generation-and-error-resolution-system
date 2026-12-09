@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}建库任务进度 - {{ job.job_id }}{% endblock %}
+
+{% block content %}
+<section>
+  <h1>建库任务状态</h1>
+  <p>班级：{{ classroom.name }} | 课件版本：<code>{{ job.document_id }}</code>（{{ job.file_type|upper }}）</p>
+  <p>
+    <a href="/teacher/classes/{{ classroom.class_id }}/documents/{{ job.document_id }}/">下载原件</a> |
+    <a href="/teacher/">返回工作台</a>
+  </p>
+
+  {% include "teacher/partials/job_status_card.html" %}
+</section>
+{% endblock %}

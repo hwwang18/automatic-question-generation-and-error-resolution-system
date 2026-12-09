@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}题目抽检 - {{ classroom.name }}{% endblock %}
+
+{% block content %}
+<section>
+  <h1>题目抽检：{{ classroom.name }}</h1>
+  <p><a href="/teacher/">返回工作台</a> | <a href="/teacher/classes/{{ classroom.class_id }}/report/">查看班级报告</a></p>
+
+  {% for q in questions %}
+    {% include "teacher/partials/question_row.html" %}
+  {% empty %}
+    <p>当前班级暂无题目，请先上传课件建库。</p>
+  {% endfor %}
+</section>
+{% endblock %}

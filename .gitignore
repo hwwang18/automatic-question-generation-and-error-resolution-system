@@ -17,6 +17,7 @@ media/
 data/
 logs/
 *.jsonl
+参考资料/
 
 # Testing & Cache
 .pytest_cache/

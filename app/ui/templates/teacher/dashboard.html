@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}教师工作台{% endblock %}
+
+{% block content %}
+<section>
+  <h1>教师工作台</h1>
+  <p>负责班级列表（上传课件、抽检题目、查看班级薄弱点聚合）：</p>
+
+  {% for cls in classes %}
+    <article style="border:1px solid #ddd; padding:1rem; margin-bottom:1rem;">
+      <h2>{{ cls.name }}（{{ cls.class_id }}）</h2>
+      <p>学生人数：{{ cls.student_ids|length }}</p>
+
+      <form method="post"
+            action="/teacher/classes/{{ cls.class_id }}/documents/"
+            enctype="multipart/form-data">
+        {% csrf_token %}
+        <label>上传课件（支持 .pptx 或有文字层的 .pdf）：</label>
+        <input type="file" name="file" accept=".pptx,.pdf" required />
+        <button type="submit">上传并建库</button>
+      </form>
+
+      <p style="margin-top:0.75rem;">
+        <a href="/teacher/classes/{{ cls.class_id }}/questions/">题目抽检与管理</a> |
+        <a href="/teacher/classes/{{ cls.class_id }}/report/">查看班级聚合报告</a>
+      </p>
+    </article>
+  {% empty %}
+    <p>暂无负责的班级。</p>
+  {% endfor %}
+</section>
+{% endblock %}

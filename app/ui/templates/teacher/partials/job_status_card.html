@@ -1,0 +1,22 @@
+<div id="job-status-card"
+     style="border:1px solid #ccc; padding:1rem; margin-top:1rem;"
+     {% if should_poll %}
+       hx-get="/teacher/classes/{{ classroom.class_id }}/jobs/{{ job.job_id }}/"
+       hx-trigger="every 2s"
+       hx-swap="outerHTML"
+     {% endif %}>
+  <p><strong>当前状态：</strong>{{ job.status }}（阶段：{{ job.progress_stage }}）</p>
+
+  {% if should_poll %}
+    <p>后台正在处理课件与出题，页面每 2 秒自动刷新进度……</p>
+  {% elif job.status == "succeeded" %}
+    <p>建库完成：抽取知识点 <strong>{{ job.kp_count }}</strong> 个，已开放题目 <strong>{{ job.active_question_count }}</strong> 道，待复核 <strong>{{ job.needs_review_count }}</strong> 道。</p>
+    <p><a href="/teacher/classes/{{ classroom.class_id }}/questions/">前往抽检已开放题目</a></p>
+  {% else %}
+    <p style="color:#b00020;"><strong>异常信息：</strong>{{ job.error_message|default:"建库未完成" }}</p>
+    <form method="post" action="/teacher/classes/{{ classroom.class_id }}/jobs/{{ job.job_id }}/retry/">
+      {% csrf_token %}
+      <button type="submit">重试建库（沿用原课件版本）</button>
+    </form>
+  {% endif %}
+</div>

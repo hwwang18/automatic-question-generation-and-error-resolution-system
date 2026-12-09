@@ -1,1 +1,357 @@
-"""[成员甲] 独立后台建库进程：拉取 queued 任务 -> 解析 -> A1 -> A2 -> 事务开放。"""
+"""[成员甲] 独立后台建库进程：拉取 queued 任务 -> 解析 -> A1 -> A2 -> 事务开放。
+
+设计要点（对应《项目概述》§12.3 与《协作文档》第 3、9 条）：
+1. 启动时自动把遗留的 status='running' 任务标为 'interrupted'，支持教师重试；
+2. 模型调用（A1 抽取、A2 并发出题）全部在数据库写事务外执行，避免 SQLite 锁表；
+3. A2 出题使用 ThreadPoolExecutor 并发（默认 6 路），且只对 status='active' 的 KP 出题；
+4. 全部完成后通过 BuildJobStore.commit_build_results 一次性原子落库并开放合格题目；
+5. 通过 BuildJobStore Protocol 与 Django ORM 解耦，等乙交付 models.py 后仅需挂载适配器。
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import logging
+import signal
+import time
+from typing import Optional, Protocol
+
+from app.core.anchors import DefaultAnchorLocator
+from app.core.interfaces import (
+    AnchorLocator,
+    DocumentParser,
+    KnowledgeExtractor,
+    LLMClient,
+    QuestionAuthor,
+)
+from app.core.schemas import (
+    BuildJob,
+    BuildJobStatus,
+    DocumentType,
+    ExtractionMetrics,
+    KnowledgePoint,
+    ParsedBlock,
+    ParseReport,
+    Question,
+)
+from app.modules.extractor import DefaultKnowledgeExtractor
+from app.parsers.doctree import DefaultDocumentParser
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class BuildJobTask:
+    """Worker 拉取到的待执行建库任务载荷。"""
+
+    job_id: str
+    document_id: str
+    class_id: str
+    course_id: str
+    file_path: str
+    file_type: DocumentType
+    course_name: str = ""
+    questions_per_kp: int = 3
+
+
+class BuildJobStore(Protocol):
+    """建库任务持久化仓储接口（由 Django ORM 适配器或内存测试实现）。"""
+
+    def mark_stale_running_jobs_interrupted(self) -> int:
+        """Worker 启动时将遗留的 running 任务标为 interrupted，返回受影响数量。"""
+        ...
+
+    def claim_next_queued_job(self) -> Optional[BuildJobTask]:
+        """原子认领一条 queued 任务并置为 running；无任务返回 None。"""
+        ...
+
+    def update_job_progress(
+        self,
+        job_id: str,
+        *,
+        status: BuildJobStatus,
+        progress_stage: str,
+        error_message: str = "",
+    ) -> None:
+        ...
+
+    def save_parsed_blocks(
+        self,
+        document_id: str,
+        blocks: list[ParsedBlock],
+        parse_report: ParseReport,
+    ) -> None:
+        ...
+
+    def commit_build_results(
+        self,
+        *,
+        job_id: str,
+        document_id: str,
+        kps: list[KnowledgePoint],
+        questions: list[Question],
+        metrics: ExtractionMetrics,
+    ) -> None:
+        """在单个数据库事务内写入 KP、题目并置任务为 succeeded（须保证重试幂等）。"""
+        ...
+
+
+class InMemoryBuildJobStore:
+    """内存版 BuildJobStore，用于无数据库依赖的独立测试与本地演练。"""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, BuildJob] = {}
+        self.tasks: dict[str, BuildJobTask] = {}
+        self.blocks_by_doc: dict[str, list[ParsedBlock]] = {}
+        self.parse_reports: dict[str, ParseReport] = {}
+        self.kps_by_doc: dict[str, list[KnowledgePoint]] = {}
+        self.questions_by_doc: dict[str, list[Question]] = {}
+        self.metrics_by_job: dict[str, ExtractionMetrics] = {}
+
+    def enqueue(self, task: BuildJobTask, *, initial_status: BuildJobStatus = "queued") -> BuildJob:
+        now = datetime.now(timezone.utc)
+        job = BuildJob(
+            job_id=task.job_id,
+            document_id=task.document_id,
+            class_id=task.class_id,
+            course_id=task.course_id,
+            file_type=task.file_type,
+            status=initial_status,
+            progress_stage=initial_status,
+            created_at=now,
+            updated_at=now,
+        )
+        self.jobs[task.job_id] = job
+        self.tasks[task.job_id] = task
+        return job
+
+    def retry(self, job_id: str) -> BuildJob:
+        job = self.jobs[job_id]
+        if job.status not in ("failed", "interrupted"):
+            raise ValueError(f"当前状态 {job.status} 不允许重试")
+        job.status = "queued"
+        job.progress_stage = "queued"
+        job.error_message = ""
+        job.updated_at = datetime.now(timezone.utc)
+        return job
+
+    def mark_stale_running_jobs_interrupted(self) -> int:
+        count = 0
+        now = datetime.now(timezone.utc)
+        for job in self.jobs.values():
+            if job.status == "running":
+                job.status = "interrupted"
+                job.progress_stage = "interrupted"
+                job.error_message = "建库进程意外中断，请点击重试"
+                job.updated_at = now
+                count += 1
+        return count
+
+    def claim_next_queued_job(self) -> Optional[BuildJobTask]:
+        now = datetime.now(timezone.utc)
+        for job_id, job in self.jobs.items():
+            if job.status == "queued":
+                job.status = "running"
+                job.progress_stage = "parsing"
+                job.updated_at = now
+                return self.tasks[job_id]
+        return None
+
+    def update_job_progress(
+        self,
+        job_id: str,
+        *,
+        status: BuildJobStatus,
+        progress_stage: str,
+        error_message: str = "",
+    ) -> None:
+        job = self.jobs[job_id]
+        job.status = status
+        job.progress_stage = progress_stage
+        job.error_message = error_message
+        job.updated_at = datetime.now(timezone.utc)
+
+    def save_parsed_blocks(
+        self,
+        document_id: str,
+        blocks: list[ParsedBlock],
+        parse_report: ParseReport,
+    ) -> None:
+        self.blocks_by_doc[document_id] = list(blocks)
+        self.parse_reports[document_id] = parse_report
+
+    def commit_build_results(
+        self,
+        *,
+        job_id: str,
+        document_id: str,
+        kps: list[KnowledgePoint],
+        questions: list[Question],
+        metrics: ExtractionMetrics,
+    ) -> None:
+        # 幂等覆盖同 document_id 的建库产出，避免重试产生重复题目
+        self.kps_by_doc[document_id] = list(kps)
+        self.questions_by_doc[document_id] = list(questions)
+        self.metrics_by_job[job_id] = metrics
+
+        job = self.jobs[job_id]
+        job.kp_count = len(kps)
+        job.active_question_count = sum(1 for q in questions if q.status == "active")
+        job.needs_review_count = sum(1 for q in questions if q.status == "needs_review")
+        job.status = "succeeded"
+        job.progress_stage = "succeeded"
+        job.error_message = ""
+        job.updated_at = datetime.now(timezone.utc)
+
+
+def _select_blocks_for_kp(kp: KnowledgePoint, all_blocks: list[ParsedBlock]) -> list[ParsedBlock]:
+    """根据 KP 的出处页码选取对应原文块（A2 必须喂原文块，不能只喂 summary）。"""
+    pages = {a.page for a in kp.sources} | set(kp.also_on_pages)
+    selected = [b for b in all_blocks if b.page in pages]
+    return selected or all_blocks[:3]
+
+
+class CourseBuildWorker:
+    """独立建库编排 Worker：解析 -> A1 -> A2（并发）-> 原子落库开放。"""
+
+    def __init__(
+        self,
+        *,
+        store: BuildJobStore,
+        llm: LLMClient,
+        author: QuestionAuthor,
+        parser: Optional[DocumentParser] = None,
+        locator: Optional[AnchorLocator] = None,
+        extractor: Optional[KnowledgeExtractor] = None,
+        max_workers: int = 6,
+    ) -> None:
+        self.store = store
+        self.llm = llm
+        self.author = author
+        self.parser = parser or DefaultDocumentParser()
+        self.locator = locator or DefaultAnchorLocator()
+        self.extractor = extractor or DefaultKnowledgeExtractor(max_workers=max_workers)
+        self.max_workers = max_workers
+        self._stop_requested = False
+
+    def recover_interrupted_jobs(self) -> int:
+        recovered = self.store.mark_stale_running_jobs_interrupted()
+        if recovered:
+            logger.warning("检测到 %d 个遗留处理中任务，已标记为 interrupted", recovered)
+        return recovered
+
+    def _generate_questions_concurrently(
+        self,
+        kps: list[KnowledgePoint],
+        all_blocks: list[ParsedBlock],
+        questions_per_kp: int,
+    ) -> list[Question]:
+        active_kps = [kp for kp in kps if kp.status == "active"]
+        if not active_kps:
+            return []
+
+        def _author_one(kp: KnowledgePoint) -> list[Question]:
+            src_blocks = _select_blocks_for_kp(kp, all_blocks)
+            return self.author.generate_questions_for_kp(
+                kp,
+                src_blocks,
+                n=questions_per_kp,
+                llm=self.llm,
+                locator=self.locator,
+            )
+
+        if self.max_workers > 1 and len(active_kps) > 1:
+            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(active_kps))) as pool:
+                nested = list(pool.map(_author_one, active_kps))
+        else:
+            nested = [_author_one(kp) for kp in active_kps]
+
+        return [q for group in nested for q in group]
+
+    def process_task(self, task: BuildJobTask) -> None:
+        """执行单个建库任务；任何异常都会记录到任务状态而不导致进程崩溃。"""
+        try:
+            # 阶段 1：文档解析
+            self.store.update_job_progress(
+                task.job_id, status="running", progress_stage="parsing"
+            )
+            chunks, parse_report = self.parser.parse_document(
+                task.file_path, task.file_type, task.document_id
+            )
+            all_blocks = [b for c in chunks for b in c.blocks]
+            if not all_blocks:
+                raise RuntimeError("课件中未提取到有效文本块（可能是纯图/扫描件）")
+            self.store.save_parsed_blocks(task.document_id, all_blocks, parse_report)
+
+            # 阶段 2：A1 知识点抽取（写事务外执行）
+            self.store.update_job_progress(
+                task.job_id, status="running", progress_stage="extracting"
+            )
+            kps, metrics = self.extractor.extract_knowledge_points(
+                chunks,
+                course_id=task.course_id,
+                class_id=task.class_id,
+                llm=self.llm,
+                locator=self.locator,
+            )
+            if not any(kp.status == "active" for kp in kps):
+                raise RuntimeError("A1 未抽取出可用（exact/normalized）知识点，无法继续出题")
+
+            # 阶段 3：A2 并发批量出题（写事务外执行）
+            self.store.update_job_progress(
+                task.job_id, status="running", progress_stage="authoring"
+            )
+            questions = self._generate_questions_concurrently(
+                kps, all_blocks, task.questions_per_kp
+            )
+            if not any(q.status == "active" for q in questions):
+                raise RuntimeError("A2 未生成通过自动校验的可投放题目，请检查课件质量或抽检日志")
+
+            # 阶段 4：原子提交并开放合格题目
+            self.store.update_job_progress(
+                task.job_id, status="running", progress_stage="committing"
+            )
+            self.store.commit_build_results(
+                job_id=task.job_id,
+                document_id=task.document_id,
+                kps=kps,
+                questions=questions,
+                metrics=metrics,
+            )
+        except Exception as exc:
+            logger.exception("建库任务 %s 失败: %s", task.job_id, exc)
+            self.store.update_job_progress(
+                task.job_id,
+                status="failed",
+                progress_stage="failed",
+                error_message=str(exc),
+            )
+
+    def run_once(self) -> bool:
+        """尝试认领并执行 1 个待处理任务；执行了返回 True，无任务返回 False。"""
+        task = self.store.claim_next_queued_job()
+        if task is None:
+            return False
+        self.process_task(task)
+        return True
+
+    def request_stop(self) -> None:
+        self._stop_requested = True
+
+    def run_forever(self, *, poll_interval_s: float = 1.5) -> None:
+        """常驻轮询模式（供 systemd 托管运行）。"""
+        self.recover_interrupted_jobs()
+
+        def _handle_signal(signum, _frame):
+            logger.info("收到退出信号 %s，等待当前任务结束后退出", signum)
+            self.request_stop()
+
+        signal.signal(signal.SIGINT, _handle_signal)
+        signal.signal(signal.SIGTERM, _handle_signal)
+
+        while not self._stop_requested:
+            did_work = self.run_once()
+            if not did_work:
+                time.sleep(poll_interval_s)

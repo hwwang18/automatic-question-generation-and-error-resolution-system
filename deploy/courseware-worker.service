@@ -1,0 +1,16 @@
+[Unit]
+Description=Courseware Quiz & Resolver Async Build Worker
+After=network.target gunicorn.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/courseware/repo
+EnvironmentFile=/srv/courseware/.env
+ExecStart=/srv/courseware/venv/bin/python -m app.worker.runner
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
