@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}课件驱动出题与错题消解系统{% endblock %}</title>
+  <!-- 轻量级 HTMX，支持局部刷新讲解、变式与建库进度轮询 -->
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  {% block extra_head %}{% endblock %}
+</head>
+<body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+  <header>
+    <nav>
+      <strong>自动出题—错题消解系统</strong>
+      {% if user.is_authenticated %}
+        <span>当前用户：{{ user.display_name|default:user.username }}</span>
+        <form method="post" action="/logout/" style="display:inline;">
+          {% csrf_token %}
+          <button type="submit">退出登录</button>
+        </form>
+      {% endif %}
+    </nav>
+  </header>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  {% block extra_js %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,86 @@
+{
+  "classroom": {
+    "class_id": "cls_01",
+    "course_id": "c1",
+    "name": "2026 秋 · 机器学习 1 班",
+    "teacher_id": "t01",
+    "student_ids": ["s01", "s02"]
+  },
+  "blocks": [
+    {
+      "document_id": "doc_01",
+      "page": 5,
+      "block_id": "p5-b2",
+      "section_path": "第 3 章 模型评估 > 3.2 过拟合",
+      "raw_text": "模型在训练集上误差很低、在验证集上误差明显升高，称为过拟合。",
+      "norm_text": "模型在训练集上误差很低、在验证集上误差明显升高，称为过拟合。",
+      "index_map": []
+    },
+    {
+      "document_id": "doc_01",
+      "page": 9,
+      "block_id": "p9-b1",
+      "section_path": "第 3 章 模型评估 > 3.4 正则化",
+      "raw_text": "正则化通过在损失函数中加入模型复杂度惩罚项来抑制过拟合。",
+      "norm_text": "正则化通过在损失函数中加入模型复杂度惩罚项来抑制过拟合。",
+      "index_map": []
+    }
+  ],
+  "knowledge_points": [
+    {
+      "kp_id": "K07",
+      "course_id": "c1",
+      "class_id": "cls_01",
+      "title": "过拟合",
+      "summary": "训练误差低、验证误差高，两者差距显著的现象。",
+      "sources": [
+        {
+          "document_id": "doc_01",
+          "page": 5,
+          "block_id": "p5-b2",
+          "start": 0,
+          "end": 31,
+          "quote": "模型在训练集上误差很低、在验证集上误差明显升高，称为过拟合。",
+          "match": "exact",
+          "occurrence": 0
+        }
+      ],
+      "primary": 0,
+      "also_on_pages": [],
+      "kind": "definition",
+      "difficulty": 0.55,
+      "prerequisites": [],
+      "confidence": 1.0,
+      "status": "active"
+    }
+  ],
+  "questions": [
+    {
+      "q_id": "Q07-1",
+      "kp_id": "K07",
+      "type": "single_choice",
+      "stem": "某模型训练准确率 99%，验证准确率 62%。下列判断最恰当的是？",
+      "options": [
+        {"id": "A", "text": "存在明显过拟合", "why_wrong": null},
+        {"id": "B", "text": "模型太简单，欠拟合", "why_wrong": "把验证差误读成模型容量不足"},
+        {"id": "C", "text": "训练准确率高说明模型很好", "why_wrong": "只看训练指标，忽略验证指标"},
+        {"id": "D", "text": "数据存在噪声，与模型无关", "why_wrong": "噪声只是可能原因，不能由该现象直接推出"}
+      ],
+      "answer": "A",
+      "evidence": {
+        "document_id": "doc_01",
+        "page": 5,
+        "block_id": "p5-b2",
+        "start": 0,
+        "end": 31,
+        "quote": "模型在训练集上误差很低、在验证集上误差明显升高，称为过拟合。",
+        "match": "exact",
+        "occurrence": 0
+      },
+      "variant_of": null,
+      "variant_axis": null,
+      "difficulty": 0.55,
+      "status": "active"
+    }
+  ]
+}

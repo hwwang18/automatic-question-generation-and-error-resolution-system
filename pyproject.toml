@@ -1,0 +1,10 @@
+[project]
+name = "courseware-quiz-resolver"
+version = "0.1.0"
+description = "课件驱动的自动出题与错题消解系统"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
