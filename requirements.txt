@@ -5,9 +5,10 @@ gunicorn>=23.0
 # Data Contracts
 pydantic>=2.9,<3.0
 
-# Document Parsers
+# Document Parsers & Fast Matching
 python-pptx>=1.0
 pdfplumber>=0.11
+rapidfuzz>=3.9
 
 # LLM Client (OpenAI-compatible for DeepSeek API)
 httpx>=0.27
