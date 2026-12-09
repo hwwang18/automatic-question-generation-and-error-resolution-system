@@ -1,1 +1,581 @@
-"""[成员乙维护] Django ORM 数据模型定义（与 app/core/schemas.py 对应）。"""
+"""Django ORM 数据模型（成员乙维护）。
+
+与 ``app/core/schemas.py`` 的 Pydantic 契约一一对应，字段命名尽量保持业务语义
+（``class_id`` / ``kp_id`` / ``q_id``），方便甲、丙直接按契约取值。
+
+跨模块约定：
+- 业务主键使用短字符串（``t01``、``cls_01``、``Q07-1``），便于演示、Trace 与人工排查；
+- 嵌套结构（锚点、选项错因、报告内容）用 ``JSONField`` 保存，避免过度拆表；
+- 历史记录（Attempt / WrongItem / ReviewReport）不随题目删除而级联删除，用 ``PROTECT`` 保痕。
+"""
+
+from __future__ import annotations
+
+from django.conf import settings
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+
+from app.core import schemas
+from app.core.ids import new_id
+
+
+def _uid() -> str:
+    return new_id()
+
+
+# ---------------------------------------------------------------------------
+# 1. 账号、课程与班级
+# ---------------------------------------------------------------------------
+
+
+class Role(models.TextChoices):
+    TEACHER = "teacher", "教师"
+    STUDENT = "student", "学生"
+
+
+class User(AbstractUser):
+    """统一账号表：教师和学生用 ``role`` 区分（《项目概述》§4.5）。
+
+    继承 ``AbstractUser`` 以复用 Django 的密码散列、会话与认证后端；
+    主键改用短字符串（``t01`` / ``s01``），便于业务记录与 Trace 引用。
+    """
+
+    id = models.CharField(primary_key=True, max_length=32, default=_uid, editable=False)
+    display_name = models.CharField("显示姓名", max_length=64, blank=True)
+    role = models.CharField("角色", max_length=16, choices=Role.choices, default=Role.STUDENT)
+
+    class Meta:
+        db_table = "app_user"
+        verbose_name = "账号"
+        verbose_name_plural = "账号"
+
+    def __str__(self) -> str:
+        return f"{self.display_name or self.username}（{self.get_role_display()}）"
+
+    @property
+    def is_teacher(self) -> bool:
+        return self.role == Role.TEACHER
+
+    @property
+    def is_student(self) -> bool:
+        return self.role == Role.STUDENT
+
+    def to_schema(self) -> schemas.UserAccount:
+        return schemas.UserAccount(
+            user_id=self.pk,
+            username=self.username,
+            display_name=self.display_name or self.username,
+            role=self.role,
+        )
+
+
+class Course(models.Model):
+    id = models.CharField(primary_key=True, max_length=32, default=_uid, editable=False)
+    name = models.CharField(max_length=128)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_course"
+        verbose_name = "课程"
+        verbose_name_plural = "课程"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Classroom(models.Model):
+    class_id = models.CharField(primary_key=True, max_length=32, editable=False)
+    course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name="classes")
+    name = models.CharField(max_length=128)
+    teacher = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="teaching_classes",
+        verbose_name="负责教师",
+    )
+    students = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        through="ClassMembership",
+        related_name="enrolled_classes",
+        verbose_name="学生",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_classroom"
+        verbose_name = "班级"
+        verbose_name_plural = "班级"
+
+    def __str__(self) -> str:
+        return self.name
+
+    @property
+    def student_ids(self) -> list[str]:
+        return list(
+            ClassMembership.objects.filter(classroom=self).values_list(
+                "student_id", flat=True
+            )
+        )
+
+    def to_schema(self) -> schemas.Classroom:
+        return schemas.Classroom(
+            class_id=self.pk,
+            course_id=self.course_id,
+            name=self.name,
+            teacher_id=self.teacher_id,
+            student_ids=self.student_ids,
+        )
+
+
+class ClassMembership(models.Model):
+    """``(class_id, student_id)`` 成员关系（《项目概述》§4.5）。"""
+
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.CASCADE, related_name="memberships"
+    )
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="memberships"
+    )
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_class_membership"
+        unique_together = [("classroom", "student")]
+        verbose_name = "班级成员"
+        verbose_name_plural = "班级成员"
+
+
+# ---------------------------------------------------------------------------
+# 2. 课件、原文块与建库任务（甲使用；表结构由乙维护）
+# ---------------------------------------------------------------------------
+
+
+class FileType(models.TextChoices):
+    PPTX = "pptx", "PPTX"
+    PDF = "pdf", "PDF"
+
+
+class Document(models.Model):
+    """一次上传形成的不可混淆的课件版本（重传产生新版本）。"""
+
+    document_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.CASCADE, related_name="documents"
+    )
+    course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="documents")
+    file_type = models.CharField(max_length=8, choices=FileType.choices)
+    version = models.PositiveIntegerField(default=1)
+    original_name = models.CharField(max_length=255)
+    stored_path = models.CharField(max_length=500)
+    file_size = models.PositiveBigIntegerField(default=0)
+    page_count = models.PositiveIntegerField(default=0)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="uploads"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_document"
+        unique_together = [("classroom", "original_name", "version")]
+        ordering = ["-created_at"]
+        verbose_name = "课件版本"
+        verbose_name_plural = "课件版本"
+
+
+class DocumentBlock(models.Model):
+    """解析后的原文块：A2 出题/A3 讲解必须读取原文，不允许只喂 summary。"""
+
+    document = models.ForeignKey(
+        Document, on_delete=models.CASCADE, related_name="blocks"
+    )
+    page = models.PositiveIntegerField()
+    block_id = models.CharField(max_length=64)
+    section_path = models.CharField(max_length=255, blank=True, default="")
+    raw_text = models.TextField()
+    norm_text = models.TextField()
+    index_map = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        db_table = "app_document_block"
+        unique_together = [("document", "block_id")]
+        ordering = ["page", "block_id"]
+        verbose_name = "原文块"
+        verbose_name_plural = "原文块"
+
+    def to_schema(self) -> schemas.ParsedBlock:
+        return schemas.ParsedBlock(
+            document_id=self.document_id,
+            page=self.page,
+            block_id=self.block_id,
+            section_path=self.section_path,
+            raw_text=self.raw_text,
+            norm_text=self.norm_text,
+            index_map=list(self.index_map or []),
+        )
+
+
+class BuildJobStatus(models.TextChoices):
+    QUEUED = "queued", "排队中"
+    RUNNING = "running", "处理中"
+    SUCCEEDED = "succeeded", "成功"
+    FAILED = "failed", "失败"
+    INTERRUPTED = "interrupted", "中断"
+
+
+class BuildJob(models.Model):
+    job_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    document = models.ForeignKey(
+        Document, on_delete=models.PROTECT, related_name="jobs"
+    )
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.CASCADE, related_name="jobs"
+    )
+    course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="jobs")
+    status = models.CharField(
+        max_length=16, choices=BuildJobStatus.choices, default=BuildJobStatus.QUEUED
+    )
+    progress_stage = models.CharField(max_length=64, default="queued")
+    kp_count = models.PositiveIntegerField(default=0)
+    active_question_count = models.PositiveIntegerField(default=0)
+    needs_review_count = models.PositiveIntegerField(default=0)
+    error_message = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "app_build_job"
+        ordering = ["-created_at"]
+        verbose_name = "建库任务"
+        verbose_name_plural = "建库任务"
+
+
+# ---------------------------------------------------------------------------
+# 3. 知识点与题目（A1/A2）
+# ---------------------------------------------------------------------------
+
+
+class KnowledgePoint(models.Model):
+    kp_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="knowledge_points")
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.CASCADE, related_name="knowledge_points"
+    )
+    title = models.CharField(max_length=255)
+    summary = models.TextField()
+    # list[Anchor] 的 JSON 副本；权威出处以 sources 为准
+    sources = models.JSONField(default=list)
+    primary = models.PositiveIntegerField(default=0)
+    also_on_pages = models.JSONField(default=list, blank=True)
+    kind = models.CharField(max_length=32, blank=True, default="")
+    difficulty = models.FloatField(default=0.5)
+    prerequisites = models.JSONField(default=list, blank=True)
+    confidence = models.FloatField(default=1.0)
+    status = models.CharField(max_length=16, default="active")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_knowledge_point"
+        ordering = ["kp_id"]
+        verbose_name = "知识点"
+        verbose_name_plural = "知识点"
+
+    def to_schema(self) -> schemas.KnowledgePoint:
+        sources = [schemas.Anchor.model_validate(item) for item in (self.sources or [])]
+        return schemas.KnowledgePoint(
+            kp_id=self.pk,
+            course_id=self.course_id,
+            class_id=self.classroom_id,
+            title=self.title,
+            summary=self.summary,
+            sources=sources,
+            primary=self.primary,
+            also_on_pages=list(self.also_on_pages or []),
+            kind=self.kind or None,
+            difficulty=self.difficulty,
+            prerequisites=list(self.prerequisites or []),
+            confidence=self.confidence,
+            status=self.status,
+        )
+
+
+class QuestionType(models.TextChoices):
+    SINGLE_CHOICE = "single_choice", "四选一单选题"
+
+
+class QuestionStatus(models.TextChoices):
+    ACTIVE = "active", "已开放"
+    NEEDS_REVIEW = "needs_review", "待复核"
+    REJECTED = "rejected", "已退回"
+
+
+class Question(models.Model):
+    q_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    kp = models.ForeignKey(
+        KnowledgePoint, on_delete=models.PROTECT, related_name="questions"
+    )
+    type = models.CharField(
+        max_length=16, choices=QuestionType.choices, default=QuestionType.SINGLE_CHOICE
+    )
+    stem = models.TextField()
+    answer = models.CharField(max_length=1)
+    evidence = models.JSONField(default=dict)  # Anchor 的 JSON 副本
+    variant_of = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="variants",
+        verbose_name="原题",
+    )
+    variant_axis = models.CharField(max_length=16, blank=True, default="")
+    difficulty = models.FloatField(default=0.5)
+    status = models.CharField(
+        max_length=16, choices=QuestionStatus.choices, default=QuestionStatus.ACTIVE
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "app_question"
+        ordering = ["q_id"]
+        indexes = [
+            models.Index(fields=["kp", "status"]),
+            models.Index(fields=["variant_of"]),
+        ]
+        verbose_name = "题目"
+        verbose_name_plural = "题目"
+
+    def to_schema(self) -> schemas.Question:
+        options = [
+            schemas.Option(id=item.option_id, text=item.text, why_wrong=item.why_wrong or None)
+            for item in self.options.all()
+        ]
+        return schemas.Question(
+            q_id=self.pk,
+            kp_id=self.kp_id,
+            type=self.type,
+            stem=self.stem,
+            options=options,
+            answer=self.answer,
+            evidence=schemas.Anchor.model_validate(self.evidence),
+            variant_of=self.variant_of_id,
+            variant_axis=self.variant_axis or None,
+            difficulty=self.difficulty,
+            status=self.status,
+        )
+
+
+class QuestionOption(models.Model):
+    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="options")
+    option_id = models.CharField(max_length=1)
+    text = models.TextField()
+    why_wrong = models.TextField(blank=True, default="")
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        db_table = "app_question_option"
+        unique_together = [("question", "option_id")]
+        ordering = ["order", "option_id"]
+        verbose_name = "选项"
+        verbose_name_plural = "选项"
+
+
+# ---------------------------------------------------------------------------
+# 4. 作答、反馈、错题生命周期（丙使用；表结构由乙维护）
+# ---------------------------------------------------------------------------
+
+
+class Attempt(models.Model):
+    attempt_id = models.CharField(primary_key=True, max_length=64)
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="attempts"
+    )
+    classroom = models.ForeignKey(Classroom, on_delete=models.PROTECT, related_name="attempts")
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="attempts")
+    answer = models.CharField(max_length=1)
+    is_correct = models.BooleanField()
+    latency_s = models.FloatField(default=0.0)
+    created_at = models.DateTimeField()
+    variant_assignment = models.ForeignKey(
+        "VariantAssignment",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="attempts",
+    )
+
+    class Meta:
+        db_table = "app_attempt"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["student", "classroom"]),
+            models.Index(fields=["question"]),
+        ]
+        verbose_name = "作答"
+        verbose_name_plural = "作答"
+
+
+class Feedback(models.Model):
+    feedback_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    attempt = models.OneToOneField(
+        Attempt, on_delete=models.CASCADE, related_name="feedback"
+    )
+    misconception = models.TextField()
+    why_wrong = models.TextField(blank=True, default="")
+    evidence = models.JSONField(null=True, blank=True)
+    contrast = models.TextField(blank=True, default="")
+    hint = models.TextField()
+    degraded = models.BooleanField(default=False)
+    instant_variant = models.ForeignKey(
+        Question, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_feedback"
+        verbose_name = "讲解"
+        verbose_name_plural = "讲解"
+
+
+class WrongItem(models.Model):
+    wrong_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="wrong_items"
+    )
+    classroom = models.ForeignKey(Classroom, on_delete=models.PROTECT, related_name="wrong_items")
+    kp = models.ForeignKey(KnowledgePoint, on_delete=models.PROTECT, related_name="wrong_items")
+    state = models.CharField(max_length=16, default="PENDING")
+    cycle_no = models.PositiveIntegerField(default=1)
+    variant_count = models.PositiveIntegerField(default=0)
+    max_variants = models.PositiveIntegerField(default=3)
+    first_wrong_at = models.DateTimeField()
+    last_event_at = models.DateTimeField()
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by_attempt = models.ForeignKey(
+        Attempt, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        db_table = "app_wrong_item"
+        unique_together = [("student", "classroom", "kp")]
+        indexes = [models.Index(fields=["classroom", "kp"])]
+        verbose_name = "错题项"
+        verbose_name_plural = "错题项"
+
+
+class WrongItemSource(models.Model):
+    wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="sources")
+    attempt = models.OneToOneField(
+        Attempt, on_delete=models.CASCADE, related_name="wrong_source"
+    )
+    cycle_no = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_wrong_item_source"
+        verbose_name = "错题来源"
+        verbose_name_plural = "错题来源"
+
+
+class WrongEventType(models.TextChoices):
+    OPEN = "OPEN", "打开"
+    SOURCE_ADDED = "SOURCE_ADDED", "新增来源"
+    VARIANT_WRONG = "VARIANT_WRONG", "变式答错"
+    STUBBORN = "STUBBORN", "顽固"
+    REOPEN = "REOPEN", "重开"
+    BLOCKED = "BLOCKED", "阻塞"
+    RESOLVED = "RESOLVED", "消解"
+
+
+class WrongEvent(models.Model):
+    wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="events")
+    at = models.DateTimeField()
+    type = models.CharField(max_length=16, choices=WrongEventType.choices)
+    cycle_no = models.PositiveIntegerField(default=1)
+    attempt = models.ForeignKey(
+        Attempt, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    detail = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "app_wrong_event"
+        ordering = ["at", "id"]
+        verbose_name = "错题事件"
+        verbose_name_plural = "错题事件"
+
+
+class VariantAssignment(models.Model):
+    assignment_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="assignments")
+    cycle_no = models.PositiveIntegerField(default=1)
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="assignments")
+    kind = models.CharField(max_length=16, default="practice")
+    consumed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_variant_assignment"
+        unique_together = [("wrong", "cycle_no", "question")]
+        verbose_name = "变式分配"
+        verbose_name_plural = "变式分配"
+
+
+# ---------------------------------------------------------------------------
+# 5. 复盘、计划与班级聚合（丙使用；表结构由乙维护）
+# ---------------------------------------------------------------------------
+
+
+class ReviewReport(models.Model):
+    report_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="review_reports"
+    )
+    course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="review_reports")
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.PROTECT, related_name="review_reports"
+    )
+    generated_at = models.DateTimeField()
+    summary = models.JSONField(default=dict)
+    weak_kps = models.JSONField(default=list)
+    narrative_md = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "app_review_report"
+        ordering = ["-generated_at"]
+        verbose_name = "复盘报告"
+        verbose_name_plural = "复盘报告"
+
+
+class ReviewPlan(models.Model):
+    plan_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="review_plans"
+    )
+    classroom = models.ForeignKey(Classroom, on_delete=models.PROTECT, related_name="review_plans")
+    rounds = models.JSONField(default=list)
+    estimate_min = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_review_plan"
+        ordering = ["-created_at"]
+        verbose_name = "复习计划"
+        verbose_name_plural = "复习计划"
+
+
+class ClassReport(models.Model):
+    class_report_id = models.CharField(primary_key=True, max_length=64, editable=False)
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.CASCADE, related_name="class_reports"
+    )
+    course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="class_reports")
+    generated_at = models.DateTimeField()
+    students = models.PositiveIntegerField(default=0)
+    kp_weakness = models.JSONField(default=list)
+    item_quality = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = "app_class_report"
+        ordering = ["-generated_at"]
+        verbose_name = "班级聚合报告"
+        verbose_name_plural = "班级聚合报告"
