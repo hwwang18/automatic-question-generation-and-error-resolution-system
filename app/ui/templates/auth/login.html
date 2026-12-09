@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}登录 · 自动出题—错题消解系统{% endblock %}
+
+{% block content %}
+  <section style="max-width: 360px; margin: 48px auto; font-family: system-ui, sans-serif;">
+    <h1 style="font-size: 1.4rem;">登录</h1>
+
+    {% if error %}
+      <p role="alert" style="color: #b00020; border: 1px solid #b00020; padding: 8px 12px; border-radius: 6px;">
+        {{ error }}
+      </p>
+    {% endif %}
+
+    <form method="post" action="/login/">
+      {% csrf_token %}
+      {% if next %}<input type="hidden" name="next" value="{{ next }}" />{% endif %}
+
+      <label for="username">账号</label>
+      <input id="username" name="username" type="text" value="{{ username }}"
+             autocomplete="username" required autofocus
+             style="display: block; width: 100%; padding: 8px; margin: 6px 0 14px;" />
+
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password"
+             autocomplete="current-password" required
+             style="display: block; width: 100%; padding: 8px; margin: 6px 0 18px;" />
+
+      <button type="submit" style="padding: 8px 18px;">登录</button>
+    </form>
+
+    {% if demo_hint %}
+      <p style="color: #555; font-size: 0.85rem; margin-top: 20px;">
+        演示账号：{{ demo_hint }}
+      </p>
+    {% endif %}
+  </section>
+{% endblock %}

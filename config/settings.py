@@ -1,0 +1,163 @@
+"""Django 5.2 工程配置。
+
+成员乙负责公共底座，此处只放工程级配置：
+- SQLite + WAL（并发写不锁表，见协作文档 §3 第 9 条）
+- 自定义账号模型 ``db.User``（账号与角色）
+- 统一的模板、登录跳转、课件私有目录与 Trace 目录
+- DeepSeek / Mock LLM 的运行参数（全部可用环境变量覆盖）
+
+本地开发默认 ``DEBUG=True``；部署时用环境变量切到生产配置（成员甲负责 Caddy/Gunicorn）。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_list(name: str, default: str) -> list[str]:
+    raw = os.environ.get(name, default)
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+# ---------------------------------------------------------------------------
+# 基础
+# ---------------------------------------------------------------------------
+SECRET_KEY = os.environ.get(
+    "DJANGO_SECRET_KEY",
+    "dev-only-insecure-secret-key-change-me-in-production",
+)
+DEBUG = _env_bool("DJANGO_DEBUG", True)
+ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver")
+CSRF_TRUSTED_ORIGINS = _env_list("DJANGO_CSRF_TRUSTED_ORIGINS", "")
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
+
+# ---------------------------------------------------------------------------
+# 应用与中间件
+# ---------------------------------------------------------------------------
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "app.db",
+    "app.auth",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+# ---------------------------------------------------------------------------
+# 模板（登录页与公共布局；教师端/学生端模板由甲/丙各自追加）
+# ---------------------------------------------------------------------------
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [BASE_DIR / "app" / "ui" / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+# ---------------------------------------------------------------------------
+# 数据库（SQLite + WAL，PRAGMA 见 app/db/apps.py）
+# ---------------------------------------------------------------------------
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": os.environ.get("DJANGO_DB_PATH", str(BASE_DIR / "db.sqlite3")),
+        "OPTIONS": {
+            # 建库 Worker 并发写时避免立刻抛 "database is locked"
+            "timeout": 20,
+        },
+    }
+}
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# ---------------------------------------------------------------------------
+# 账号与权限
+# ---------------------------------------------------------------------------
+AUTH_USER_MODEL = "db.User"
+AUTH_PASSWORD_VALIDATORS: list[dict[str, str]] = []
+
+LOGIN_URL = "/login/"
+LOGIN_REDIRECT_URL = "/"
+LOGOUT_REDIRECT_URL = "/login/"
+
+LANGUAGE_CODE = "zh-hans"
+TIME_ZONE = "Asia/Shanghai"
+USE_I18N = True
+USE_TZ = True
+
+# ---------------------------------------------------------------------------
+# 静态文件与私有数据目录
+# ---------------------------------------------------------------------------
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# 课件原件、Trace JSONL 均放在私有目录，禁止通过静态文件路径直接访问
+COURSEWARE_ROOT = Path(
+    os.environ.get("COURSEWARE_ROOT", str(BASE_DIR / "data" / "courseware"))
+)
+TRACE_DIR = Path(os.environ.get("TRACE_DIR", str(BASE_DIR / "data" / "trace")))
+
+# ---------------------------------------------------------------------------
+# LLM 运行参数（DeepSeek JSON 模式）
+# ---------------------------------------------------------------------------
+LLM_MODE = os.environ.get("LLM_MODE", "auto")  # auto | api | mock
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+LLM_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "60"))
+LLM_MAX_RETRIES = int(os.environ.get("LLM_MAX_RETRIES", "1"))
+
+# 演示账号提示（仅 DEBUG 下显示在登录页，便于课程联调）
+DEMO_LOGIN_HINT = (
+    os.environ.get("DEMO_LOGIN_HINT", "t01 / Demo1234!（教师）　s01 / Demo1234!（学生）")
+    if DEBUG
+    else ""
+)
+DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "Demo1234!")
+
+# ---------------------------------------------------------------------------
+# 日志
+# ---------------------------------------------------------------------------
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "plain": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
+    },
+    "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
+}
