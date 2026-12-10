@@ -155,7 +155,10 @@ class TeacherController:
     def get_dashboard_context(self, user: UserAccount) -> dict:
         self.auth.assert_role(user, "teacher")
         classes = self.repo.list_teacher_classes(user.user_id)
-        return {"user": user, "classes": classes}
+        # 注意：不能用 "user" 作为键，否则会覆盖 Django 模板上下文里的
+        # request.user，导致 base.html 中 user.is_authenticated 恒为假，
+        # 「退出登录」按钮不渲染。
+        return {"account": user, "classes": classes}
 
     def handle_upload(
         self,
