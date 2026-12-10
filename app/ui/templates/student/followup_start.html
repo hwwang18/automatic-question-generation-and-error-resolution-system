@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}继续错题练习{% endblock %}
+{% block content %}
+<p><a href="{% url 'student_wrong_book' class_id %}">返回错题本</a></p>
+<h1>继续错题练习</h1>
+{% include "student/partials/followup_form.html" %}
+{% endblock %}

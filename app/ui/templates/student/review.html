@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}复盘 - {{ classroom.name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'student_dashboard' %}">返回班级</a> ·
+   <a href="{% url 'student_wrong_book' classroom.class_id %}">错题本</a></p>
+<h1>{{ classroom.name }} · 复盘</h1>
+<form method="post" action="{% url 'student_generate_review' classroom.class_id %}">
+  {% csrf_token %}<button type="submit">生成最新复盘</button>
+</form>
+{% if report %}
+  <div style="white-space:pre-wrap">{{ report.narrative_md }}</div>
+{% else %}<p>尚未生成复盘。</p>{% endif %}
+{% if plan %}<h2>三轮计划</h2><ol>
+  {% for round in plan.rounds %}
+    <li>{{ round.goal }}：{{ round.count }} 题</li>
+  {% endfor %}</ol>
+  <p>预计 {{ plan.estimate_min }} 分钟。</p>
+{% endif %}
+{% endblock %}

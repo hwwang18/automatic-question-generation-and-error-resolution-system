@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}学生工作台{% endblock %}
+{% block content %}
+<section>
+  <h1>我的班级</h1>
+  {% for classroom in classes %}
+    <article>
+      <h2>{{ classroom.name }}</h2>
+      <p><a href="{% url 'student_practice' classroom.pk %}">开始练习</a> ·
+      <a href="{% url 'student_wrong_book' classroom.pk %}">错题本</a> ·
+      <a href="{% url 'student_review' classroom.pk %}">复盘</a></p>
+    </article>
+  {% empty %}<p>当前账号尚未加入班级。</p>{% endfor %}
+</section>
+{% endblock %}

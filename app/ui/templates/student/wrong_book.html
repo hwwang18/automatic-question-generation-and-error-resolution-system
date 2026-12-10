@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}错题本 - {{ classroom.name }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'student_dashboard' %}">返回班级</a> ·
+   <a href="{% url 'student_review' classroom.class_id %}">复盘</a></p>
+<h1>{{ classroom.name }} · 错题本</h1>
+{% for item in items %}
+  <article><h2>{{ item.kp.title }}</h2>
+    <p>状态：{{ item.state }} · 第 {{ item.cycle_no }} 轮 · 本轮变式 {{ item.variant_count }}/{{ item.max_variants }}</p>
+    {% if item.state != 'RESOLVED' %}
+      <p><a href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">继续练习</a></p>
+    {% endif %}
+  </article>
+{% empty %}<p>暂无错题记录。</p>{% endfor %}
+{% endblock %}

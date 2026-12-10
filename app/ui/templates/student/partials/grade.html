@@ -1,0 +1,10 @@
+<section>
+  {% if result.grade.attempt.is_correct %}
+    <h2>回答正确</h2>
+  {% else %}
+    <h2>回答错误</h2>
+    <p>正确选项：{{ result.grade.correct_answer }}</p>
+    {% include "student/partials/followup_form.html" with auto_load=True %}
+  {% endif %}
+  {% if result.wrong_item %}<p>错题状态：{{ result.wrong_item.state }}</p>{% endif %}
+</section>

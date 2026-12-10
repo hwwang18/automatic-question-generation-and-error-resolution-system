@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}练习 - {{ classroom.name }}{% endblock %}
+{% block content %}
+<section>
+  <p><a href="{% url 'student_dashboard' %}">返回班级</a> ·
+     <a href="{% url 'student_wrong_book' classroom.class_id %}">错题本</a></p>
+  <h1>{{ classroom.name }} · 练习</h1>
+  {% if question %}
+  <form method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
+        hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result">
+    {% csrf_token %}
+    <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
+    {% if question.variant_assignment_id %}
+    <input type="hidden" name="variant_assignment_id" value="{{ question.variant_assignment_id }}">
+    {% endif %}
+    <input type="hidden" name="latency_s" value="0">
+    <h2>{{ question.stem }}</h2>
+    {% for option in question.options %}
+      <p><label><input type="radio" name="selected_option" value="{{ option.id }}" required>
+      {{ option.id }}. {{ option.text }}</label></p>
+    {% endfor %}
+    <button type="submit">提交答案</button>
+  </form>
+  <script>
+    (() => {
+      const form = document.currentScript.previousElementSibling;
+      const start = performance.now();
+      form.addEventListener('submit', () => {
+        form.elements.latency_s.value = Math.max(0, (performance.now() - start) / 1000).toFixed(2);
+      });
+    })();
+  </script>
+  <div id="answer-result" aria-live="polite"></div>
+  {% elif completed %}
+    <p>当前已开放的普通题已练完，可以查看错题本或生成复盘。</p>
+    <p><a href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a> ·
+       <a href="{% url 'student_review' classroom.class_id %}">生成复盘</a></p>
+  {% else %}<p>当前班级尚无已开放题目。</p>{% endif %}
+</section>
+{% endblock %}

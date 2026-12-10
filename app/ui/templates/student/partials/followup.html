@@ -1,0 +1,19 @@
+<section>
+  {% if result.feedback %}
+    <h2>错题讲解</h2>
+    <p><strong>错误认知：</strong>{{ result.feedback.misconception }}</p>
+    {% if result.feedback.why_wrong %}<p><strong>所选选项的问题：</strong>{{ result.feedback.why_wrong }}</p>{% endif %}
+    {% if result.feedback.evidence %}<blockquote>
+      {{ result.feedback.evidence.quote }}（第 {{ result.feedback.evidence.page }} 页）
+    </blockquote>{% endif %}
+    {% if result.feedback.contrast %}<p><strong>对比：</strong>{{ result.feedback.contrast }}</p>{% endif %}
+    <p><strong>提示：</strong>{{ result.feedback.hint }}</p>
+    {% if result.feedback.degraded %}<p>原文引文暂时无法核实，已提供简要提示。</p>{% endif %}
+  {% endif %}
+  {% if result.next_variant %}
+    <p><a href="{% url 'student_question' class_id result.next_variant.q_id %}">练习即时变式</a></p>
+  {% elif result.wrong_item.state == 'BLOCKED' %}
+    <p>变式暂时无法生成，请从错题本稍后继续。</p>
+  {% endif %}
+  <p><a href="{% url 'student_wrong_book' class_id %}">查看错题本</a></p>
+</section>

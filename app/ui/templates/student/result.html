@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}判分结果{% endblock %}
+{% block content %}
+<p><a href="{% url 'student_practice' class_id %}">继续练习</a> ·
+   <a href="{% url 'student_wrong_book' class_id %}">错题本</a></p>
+{% include "student/partials/grade.html" %}
+{% endblock %}

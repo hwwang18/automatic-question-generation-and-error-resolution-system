@@ -1,0 +1,6 @@
+<form method="post" action="{% url 'student_followup' class_id attempt_id %}"
+      {% if auto_load %}hx-post="{% url 'student_followup' class_id attempt_id %}"
+      hx-trigger="load" hx-target="this" hx-swap="outerHTML"{% endif %}>
+  {% csrf_token %}
+  <button type="submit">查看讲解与下一道变式</button>
+</form>
