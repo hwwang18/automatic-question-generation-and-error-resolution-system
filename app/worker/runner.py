@@ -355,3 +355,230 @@ class CourseBuildWorker:
             did_work = self.run_once()
             if not did_work:
                 time.sleep(poll_interval_s)
+
+
+# ---------------------------------------------------------------------------
+# Django ORM 适配器与命令行启动入口（python -m app.worker.runner）
+# ---------------------------------------------------------------------------
+
+
+class DjangoBuildJobStore:
+    """基于 Django ORM 的建库任务仓储实现（与 app/db/models.py 完整对接）。"""
+
+    def mark_stale_running_jobs_interrupted(self) -> int:
+        from app.db import models as db
+
+        return db.BuildJob.objects.filter(status=db.BuildJobStatus.RUNNING).update(
+            status=db.BuildJobStatus.INTERRUPTED,
+            progress_stage="interrupted",
+            error_message="建库进程意外中断，请点击重试",
+        )
+
+    def claim_next_queued_job(self) -> Optional[BuildJobTask]:
+        from django.db import transaction
+        from app.db import models as db
+
+        with transaction.atomic():
+            row = (
+                db.BuildJob.objects.select_related("document", "course")
+                .filter(status=db.BuildJobStatus.QUEUED)
+                .order_by("created_at")
+                .first()
+            )
+            if row is None:
+                return None
+            row.status = db.BuildJobStatus.RUNNING
+            row.progress_stage = "parsing"
+            row.error_message = ""
+            row.save(update_fields=["status", "progress_stage", "error_message", "updated_at"])
+            return BuildJobTask(
+                job_id=row.pk,
+                document_id=row.document_id,
+                class_id=row.classroom_id,
+                course_id=row.course_id,
+                file_path=row.document.stored_path,
+                file_type=row.document.file_type,
+                course_name=row.course.name,
+            )
+
+    def update_job_progress(
+        self,
+        job_id: str,
+        *,
+        status: BuildJobStatus,
+        progress_stage: str,
+        error_message: str = "",
+    ) -> None:
+        from app.db import models as db
+
+        db.BuildJob.objects.filter(pk=job_id).update(
+            status=status,
+            progress_stage=progress_stage,
+            error_message=error_message,
+        )
+
+    def save_parsed_blocks(
+        self,
+        document_id: str,
+        blocks: list[ParsedBlock],
+        parse_report: ParseReport,
+    ) -> None:
+        from django.db import transaction
+        from app.db import models as db
+
+        with transaction.atomic():
+            db.Document.objects.filter(pk=document_id).update(
+                page_count=parse_report.total_pages
+            )
+            db.DocumentBlock.objects.filter(document_id=document_id).delete()
+            db.DocumentBlock.objects.bulk_create(
+                [
+                    db.DocumentBlock(
+                        document_id=document_id,
+                        page=blk.page,
+                        block_id=blk.block_id,
+                        section_path=blk.section_path[:255],
+                        raw_text=blk.raw_text,
+                        norm_text=blk.norm_text,
+                        index_map=blk.index_map,
+                    )
+                    for blk in blocks
+                ]
+            )
+
+    def commit_build_results(
+        self,
+        *,
+        job_id: str,
+        document_id: str,
+        kps: list[KnowledgePoint],
+        questions: list[Question],
+        metrics: ExtractionMetrics,
+    ) -> None:
+        from django.db import transaction
+        from app.db import models as db
+
+        # 为 KP 与题目 ID 加上 document_id 前缀，避免不同课件/班级主键冲突，且同任务重试幂等
+        kp_id_map: dict[str, str] = {}
+        with transaction.atomic():
+            for kp in kps:
+                scoped_kp_id = (
+                    kp.kp_id
+                    if kp.kp_id.startswith(f"{document_id}_")
+                    else f"{document_id}_{kp.kp_id}"
+                )
+                kp_id_map[kp.kp_id] = scoped_kp_id
+                db.KnowledgePoint.objects.update_or_create(
+                    kp_id=scoped_kp_id,
+                    defaults={
+                        "course_id": kp.course_id,
+                        "classroom_id": kp.class_id,
+                        "title": kp.title[:255],
+                        "summary": kp.summary,
+                        "sources": [a.model_dump() for a in kp.sources],
+                        "primary": kp.primary,
+                        "also_on_pages": kp.also_on_pages,
+                        "kind": kp.kind or "",
+                        "difficulty": kp.difficulty,
+                        "prerequisites": kp.prerequisites,
+                        "confidence": kp.confidence,
+                        "status": kp.status,
+                    },
+                )
+
+            active_q_count = 0
+            needs_review_count = 0
+            for q in questions:
+                scoped_kp_id = kp_id_map.get(q.kp_id, q.kp_id)
+                q_row, _ = db.Question.objects.update_or_create(
+                    q_id=q.q_id,
+                    defaults={
+                        "kp_id": scoped_kp_id,
+                        "type": q.type,
+                        "stem": q.stem,
+                        "answer": q.answer,
+                        "evidence": q.evidence.model_dump(),
+                        "variant_of_id": q.variant_of,
+                        "variant_axis": q.variant_axis or "",
+                        "difficulty": q.difficulty,
+                        "status": q.status,
+                    },
+                )
+                db.QuestionOption.objects.filter(question=q_row).delete()
+                db.QuestionOption.objects.bulk_create(
+                    [
+                        db.QuestionOption(
+                            question=q_row,
+                            option_id=opt.id,
+                            text=opt.text,
+                            why_wrong=opt.why_wrong or "",
+                            order=idx,
+                        )
+                        for idx, opt in enumerate(q.options)
+                    ]
+                )
+                if q.status == "active":
+                    active_q_count += 1
+                elif q.status == "needs_review":
+                    needs_review_count += 1
+
+            db.BuildJob.objects.filter(pk=job_id).update(
+                status=db.BuildJobStatus.SUCCEEDED,
+                progress_stage="succeeded",
+                kp_count=len(kps),
+                active_question_count=active_q_count,
+                needs_review_count=needs_review_count,
+                error_message="",
+            )
+
+
+def build_default_worker(
+    *,
+    llm: Optional[LLMClient] = None,
+    max_workers: Optional[int] = None,
+) -> CourseBuildWorker:
+    """装配连接真实 Django ORM、DeepSeek/Mock LLM 与 A2 Author 的生产 Worker。"""
+    import os
+
+    from app.core.llm import build_llm_client, build_trace
+    from app.modules.author import DefaultQuestionAuthor
+
+    workers = max_workers or int(os.environ.get("BUILD_WORKER_MAX_CONCURRENCY", "6"))
+    trace = build_trace()
+    client = llm or build_llm_client(trace=trace)
+    author = DefaultQuestionAuthor(trace=trace)
+    return CourseBuildWorker(
+        store=DjangoBuildJobStore(),
+        llm=client,
+        author=author,
+        max_workers=workers,
+    )
+
+
+def main() -> None:
+    import argparse
+    import os
+    import django
+
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    django.setup()
+
+    parser = argparse.ArgumentParser(description="课件自动建库后台 Worker")
+    parser.add_argument("--once", action="store_true", help="仅消费一条排队任务后退出")
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=float(os.environ.get("BUILD_WORKER_POLL_INTERVAL", "1.5")),
+    )
+    args = parser.parse_args()
+
+    worker = build_default_worker()
+    if args.once:
+        worker.recover_interrupted_jobs()
+        worker.run_once()
+    else:
+        worker.run_forever(poll_interval_s=args.poll_interval)
+
+
+if __name__ == "__main__":
+    main()

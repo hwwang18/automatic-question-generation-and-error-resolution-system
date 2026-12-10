@@ -1,11 +1,12 @@
-"""[成员甲] 教师端业务逻辑与 Django/HTMX 视图层。
+"""[成员甲] 教师端业务逻辑、Django ORM 适配器与 Django/HTMX 视图层。
 
 职责与权限边界（对应《项目概述》§3.3.3–§3.3.4）：
 1. 所有操作先经乙提供的 AuthService 校验 role='teacher' 与班级归属（越权返回 404）；
 2. 上传仅接受 .pptx 和 .pdf，旧版 .ppt 返回明确转换提示，原件保存到私有目录；
 3. 任务状态页支持 HTMX 2 秒局部轮询（终态自动停止）；
 4. 题目抽检支持记录合格或退回（status='rejected'），历史作答继续保留；
-5. 班级聚合报告直接调用丙提供的 ReviewAndReportService.build_class_report。
+5. 班级聚合报告直接调用丙提供的 ReviewAndReportService.build_class_report；
+6. 导出 ``urlpatterns``，供 ``app/ui/urls.py`` 自动挂载到 ``/teacher/``。
 """
 
 from __future__ import annotations
@@ -51,7 +52,9 @@ class TeacherRepository(Protocol):
     def list_teacher_classes(self, teacher_id: str) -> list[Classroom]:
         ...
 
-    def create_document_and_job(self, doc: StoredDocument) -> BuildJob:
+    def create_document_and_job(
+        self, doc: StoredDocument, *, uploaded_by_id: str = ""
+    ) -> BuildJob:
         ...
 
     def get_document(self, class_id: str, document_id: str) -> Optional[StoredDocument]:
@@ -171,7 +174,11 @@ class TeacherController:
             original_filename=filename,
             content=content,
         )
-        return self.repo.create_document_and_job(stored)
+        try:
+            return self.repo.create_document_and_job(stored, uploaded_by_id=user.user_id)
+        except TypeError:
+            # 兼容仅接收单参数的内存测试桩
+            return self.repo.create_document_and_job(stored)
 
     def get_download_document(
         self,
@@ -262,3 +269,314 @@ class TeacherController:
         classroom = self.auth.get_authorized_class(user, class_id)
         report: ClassReport = self.report_service.build_class_report(class_id=class_id)
         return {"classroom": classroom, "report": report}
+
+
+# ---------------------------------------------------------------------------
+# Django ORM 适配器与 Web 视图（自动挂载到 /teacher/）
+# ---------------------------------------------------------------------------
+
+try:
+    from django.conf import settings
+    from django.core.exceptions import PermissionDenied
+    from django.db import transaction
+    from django.db.models import Max
+    from django.http import (
+        FileResponse,
+        Http404,
+        HttpResponse,
+        HttpResponseBadRequest,
+    )
+    from django.shortcuts import redirect, render
+    from django.urls import path
+    from django.views.decorators.http import require_GET, require_POST
+
+    from app.auth.permissions import auth_service, current_account, teacher_required
+    from app.core.ids import new_id
+    from app.db import models as db
+    from app.modules.resolver import review_service
+
+    def _job_to_schema(row: db.BuildJob) -> BuildJob:
+        return BuildJob(
+            job_id=row.pk,
+            document_id=row.document_id,
+            class_id=row.classroom_id,
+            course_id=row.course_id,
+            file_type=row.document.file_type,
+            status=row.status,
+            progress_stage=row.progress_stage,
+            kp_count=row.kp_count,
+            active_question_count=row.active_question_count,
+            needs_review_count=row.needs_review_count,
+            error_message=row.error_message,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
+    class DjangoTeacherRepository:
+        """基于 Django ORM 的教师端仓储实现。"""
+
+        def list_teacher_classes(self, teacher_id: str) -> list[Classroom]:
+            rows = db.Classroom.objects.filter(teacher_id=teacher_id).order_by("class_id")
+            return [row.to_schema() for row in rows]
+
+        def create_document_and_job(
+            self, doc: StoredDocument, *, uploaded_by_id: str = ""
+        ) -> BuildJob:
+            with transaction.atomic():
+                last_ver = (
+                    db.Document.objects.filter(
+                        classroom_id=doc.class_id,
+                        original_name=doc.original_filename,
+                    ).aggregate(m=Max("version"))["m"]
+                    or 0
+                )
+                doc_row = db.Document.objects.create(
+                    document_id=doc.document_id,
+                    classroom_id=doc.class_id,
+                    course_id=doc.course_id,
+                    file_type=doc.file_type,
+                    version=last_ver + 1,
+                    original_name=doc.original_filename,
+                    stored_path=str(doc.storage_path),
+                    file_size=doc.size_bytes,
+                    uploaded_by_id=uploaded_by_id,
+                )
+                job_row = db.BuildJob.objects.create(
+                    job_id=f"job_{new_id(12)}",
+                    document=doc_row,
+                    classroom_id=doc.class_id,
+                    course_id=doc.course_id,
+                    status=db.BuildJobStatus.QUEUED,
+                    progress_stage="queued",
+                )
+            job_row.document = doc_row
+            return _job_to_schema(job_row)
+
+        def get_document(self, class_id: str, document_id: str) -> Optional[StoredDocument]:
+            row = db.Document.objects.filter(
+                pk=document_id, classroom_id=class_id
+            ).first()
+            if row is None:
+                return None
+            return StoredDocument(
+                document_id=row.pk,
+                class_id=row.classroom_id,
+                course_id=row.course_id,
+                original_filename=row.original_name,
+                file_type=row.file_type,
+                storage_path=Path(row.stored_path),
+                size_bytes=row.file_size,
+            )
+
+        def get_job(self, class_id: str, job_id: str) -> Optional[BuildJob]:
+            row = (
+                db.BuildJob.objects.select_related("document")
+                .filter(pk=job_id, classroom_id=class_id)
+                .first()
+            )
+            return _job_to_schema(row) if row is not None else None
+
+        def retry_job(self, class_id: str, job_id: str) -> BuildJob:
+            with transaction.atomic():
+                row = (
+                    db.BuildJob.objects.select_related("document")
+                    .select_for_update()
+                    .filter(pk=job_id, classroom_id=class_id)
+                    .first()
+                )
+                if row is None:
+                    raise LookupError("建库任务不存在或无访问权限")
+                row.status = db.BuildJobStatus.QUEUED
+                row.progress_stage = "queued"
+                row.error_message = ""
+                row.save(update_fields=["status", "progress_stage", "error_message", "updated_at"])
+            return _job_to_schema(row)
+
+        def list_class_questions(self, class_id: str) -> list[Question]:
+            rows = (
+                db.Question.objects.filter(kp__classroom_id=class_id)
+                .select_related("kp")
+                .prefetch_related("options")
+                .order_by("kp_id", "q_id")
+            )
+            return [row.to_schema() for row in rows]
+
+        def record_question_review(
+            self,
+            *,
+            class_id: str,
+            q_id: str,
+            decision: Literal["approved", "rejected"],
+            reviewer_id: str,
+            note: str = "",
+        ) -> Optional[Question]:
+            with transaction.atomic():
+                row = (
+                    db.Question.objects.select_related("kp")
+                    .prefetch_related("options")
+                    .filter(pk=q_id, kp__classroom_id=class_id)
+                    .first()
+                )
+                if row is None:
+                    return None
+                if decision == "rejected":
+                    row.status = db.QuestionStatus.REJECTED
+                    row.save(update_fields=["status", "updated_at"])
+                elif decision == "approved" and row.status == db.QuestionStatus.NEEDS_REVIEW:
+                    row.status = db.QuestionStatus.ACTIVE
+                    row.save(update_fields=["status", "updated_at"])
+                return row.to_schema()
+
+    def _get_controller() -> TeacherController:
+        upload_root = Path(getattr(settings, "COURSEWARE_ROOT", Path("data/courseware")))
+        return TeacherController(
+            auth=auth_service,
+            repo=DjangoTeacherRepository(),
+            report_service=review_service,
+            upload_root=upload_root,
+        )
+
+    @teacher_required
+    @require_GET
+    def dashboard(request):
+        account = current_account(request)
+        ctx = _get_controller().get_dashboard_context(account)
+        return render(request, "teacher/dashboard.html", ctx)
+
+    @teacher_required
+    @require_POST
+    def upload_document(request, class_id: str):
+        account = current_account(request)
+        uploaded = request.FILES.get("file")
+        if uploaded is None:
+            return HttpResponseBadRequest("请选择要上传的 .pptx 或 .pdf 课件文件。")
+        try:
+            job = _get_controller().handle_upload(
+                account,
+                class_id,
+                filename=uploaded.name,
+                content=uploaded.read(),
+            )
+        except UploadValidationError as exc:
+            return HttpResponseBadRequest(str(exc))
+        except LookupError as exc:
+            raise Http404(str(exc)) from exc
+        except PermissionError as exc:
+            raise PermissionDenied(str(exc)) from exc
+        return redirect("teacher_job_status", class_id=class_id, job_id=job.job_id)
+
+    @teacher_required
+    @require_GET
+    def download_document(request, class_id: str, document_id: str):
+        account = current_account(request)
+        try:
+            doc = _get_controller().get_download_document(account, class_id, document_id)
+        except LookupError as exc:
+            raise Http404(str(exc)) from exc
+        return FileResponse(
+            doc.storage_path.open("rb"),
+            as_attachment=True,
+            filename=doc.original_filename,
+        )
+
+    @teacher_required
+    @require_GET
+    def job_status(request, class_id: str, job_id: str):
+        account = current_account(request)
+        htmx = is_htmx_request(dict(request.headers))
+        try:
+            template, ctx = _get_controller().get_job_view(
+                account, class_id, job_id, htmx=htmx
+            )
+        except LookupError as exc:
+            raise Http404(str(exc)) from exc
+        return render(request, template, ctx)
+
+    @teacher_required
+    @require_POST
+    def retry_job(request, class_id: str, job_id: str):
+        account = current_account(request)
+        try:
+            _get_controller().handle_retry_job(account, class_id, job_id)
+        except LookupError as exc:
+            raise Http404(str(exc)) from exc
+        except ValueError as exc:
+            return HttpResponse(str(exc), status=409)
+        return redirect("teacher_job_status", class_id=class_id, job_id=job_id)
+
+    @teacher_required
+    @require_GET
+    def questions(request, class_id: str):
+        account = current_account(request)
+        ctx = _get_controller().get_questions_context(account, class_id)
+        return render(request, "teacher/questions.html", ctx)
+
+    @teacher_required
+    @require_POST
+    def review_question(request, class_id: str, q_id: str):
+        account = current_account(request)
+        decision = request.POST.get("decision", "")
+        if decision not in ("approved", "rejected"):
+            return HttpResponseBadRequest("decision 必须为 approved 或 rejected")
+        note = request.POST.get("note", "")
+        try:
+            template, ctx = _get_controller().handle_review_question(
+                account,
+                class_id,
+                q_id,
+                decision=decision,  # type: ignore[arg-type]
+                note=note,
+            )
+        except LookupError as exc:
+            raise Http404(str(exc)) from exc
+        if is_htmx_request(dict(request.headers)):
+            return render(request, template, ctx)
+        return redirect("teacher_questions", class_id=class_id)
+
+    @teacher_required
+    @require_GET
+    def class_report(request, class_id: str):
+        account = current_account(request)
+        ctx = _get_controller().get_class_report_context(account, class_id)
+        return render(request, "teacher/class_report.html", ctx)
+
+    urlpatterns = [
+        path("", dashboard, name="teacher_dashboard"),
+        path(
+            "classes/<str:class_id>/documents/",
+            upload_document,
+            name="teacher_upload_document",
+        ),
+        path(
+            "classes/<str:class_id>/documents/<str:document_id>/",
+            download_document,
+            name="teacher_download_document",
+        ),
+        path(
+            "classes/<str:class_id>/jobs/<str:job_id>/",
+            job_status,
+            name="teacher_job_status",
+        ),
+        path(
+            "classes/<str:class_id>/jobs/<str:job_id>/retry/",
+            retry_job,
+            name="teacher_retry_job",
+        ),
+        path(
+            "classes/<str:class_id>/questions/",
+            questions,
+            name="teacher_questions",
+        ),
+        path(
+            "classes/<str:class_id>/questions/<str:q_id>/review/",
+            review_question,
+            name="teacher_review_question",
+        ),
+        path(
+            "classes/<str:class_id>/report/",
+            class_report,
+            name="teacher_class_report",
+        ),
+    ]
+except ImportError:  # pragma: no cover - 无 Django 环境仅测试纯控制器时
+    urlpatterns = []
