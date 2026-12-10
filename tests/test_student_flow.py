@@ -153,6 +153,23 @@ def test_consecutive_reviews_count_only_new_attempts(course):
     assert second.weak_kps[0]["total"] == 1  # 历史薄弱度仍保留
 
 
+def test_new_attempt_tied_to_last_review_timestamp_is_still_counted(course):
+    """回归：新作答的 created_at 与上次复盘 generated_at 撞到同一微秒时也不漏算。"""
+    orchestrator = DefaultSubmissionOrchestrator()
+    reviews = DefaultReviewAndReportService()
+    orchestrator.handle_submission(attempt_id="a1", student_id="s01",
+        class_id="cls_01", q_id="Q07", selected_option="C", latency_s=1)
+    first, _ = reviews.build_student_review(student_id="s01",
+        class_id="cls_01", llm=MockLLM())
+    # 直接造一条 created_at 恰好等于上次复盘 generated_at 的作答（时间戳撞车）
+    models.Attempt.objects.create(attempt_id="a2", student_id="s01",
+        classroom_id="cls_01", question_id="Q07", answer="A",
+        is_correct=True, latency_s=1, created_at=first.generated_at)
+    second, _ = reviews.build_student_review(student_id="s01",
+        class_id="cls_01", llm=MockLLM())
+    assert (second.summary["attempts"], second.summary["wrong"]) == (1, 0)
+
+
 def test_http_wrong_feedback_variant_and_resolution(course, monkeypatch):
     teacher = models.User.objects.get(pk="t01")
     document = models.Document.objects.create(document_id="doc_01",

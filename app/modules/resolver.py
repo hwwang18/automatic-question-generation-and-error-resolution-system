@@ -57,10 +57,9 @@ class DefaultReviewAndReportService:
             classroom_id=class_id))
         attempts = list(db.Attempt.objects.filter(student_id=student_id,
             classroom_id=class_id).select_related("question__kp"))
-        previous = db.ReviewReport.objects.filter(student_id=student_id,
-            classroom_id=class_id).first()
-        session_attempts = [a for a in attempts if previous is None or
-                            a.created_at > previous.generated_at]
+        # 新增作答 = 尚未被任何复盘计入的作答。用显式外键而非时间戳比较，
+        # 避免同一微秒撞车导致新作答被漏算（见 Attempt.reviewed_in）。
+        session_attempts = [a for a in attempts if a.reviewed_in_id is None]
         kps = {kp.pk: kp for kp in db.KnowledgePoint.objects.filter(classroom_id=class_id)}
         ranked = student_weakness(items,
             [SimpleNamespace(kp_id=a.question.kp_id, is_correct=a.is_correct,
@@ -87,6 +86,10 @@ class DefaultReviewAndReportService:
             db.ReviewPlan.objects.create(plan_id=plan.plan_id, student_id=student_id,
                 classroom_id=class_id, rounds=[r.model_dump() for r in rounds],
                 estimate_min=plan.estimate_min)
+            if session_attempts:
+                db.Attempt.objects.filter(
+                    pk__in=[a.pk for a in session_attempts]
+                ).update(reviewed_in_id=report.report_id)
         return report, plan
 
     @staticmethod

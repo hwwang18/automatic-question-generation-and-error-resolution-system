@@ -403,6 +403,16 @@ class Attempt(models.Model):
         on_delete=models.SET_NULL,
         related_name="attempts",
     )
+    # 显式记录「这次作答已被计入哪次复盘」，替代用时间戳水位线判断新增作答
+    # （时间戳在同一微秒会撞车，导致新作答被漏算）。
+    reviewed_in = models.ForeignKey(
+        "ReviewReport",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="consumed_attempts",
+        verbose_name="已计入的复盘",
+    )
 
     class Meta:
         db_table = "app_attempt"
