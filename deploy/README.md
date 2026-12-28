@@ -29,3 +29,8 @@
 - 请求实际 `/static/` 资源并确认成功，确认上传原件不能通过静态路径访问。
 - 检查磁盘空间；重启 Gunicorn 后验证账号与历史数据保留。
 - 建库中途重启唯一 Worker，验证任务中断及页面重试；真实模型、上传和恢复流程另行冒烟。
+
+## 常见问题排查（Windows 本地 / 生产通用）
+
+- **建库报 `unable to open database file`**：SQLite 在无法及时创建临时文件时也会返回同一报错。项目已在 `app/db/signals.py` 默认开启 `PRAGMA temp_store=MEMORY;`，并将文件库 Worker 互斥锁 `.course-build-*.lock` 放在 `DJANGO_DB_PATH` 同目录（可用 `BUILD_WORKER_LOCK_DIR` 覆盖）；常规上传缓冲上限为 16 MB（`DJANGO_UPLOAD_MAX_MEMORY_BYTES` 可配），减少对系统 `TEMP` 目录的依赖。
+- 若本机上传大于 16 MB 的超大课件仍卡顿，请检查并清理系统 `TEMP` 目录（如 `AppData\Local\Temp`），或在终端中将 `TEMP`、`TMP` 指向高速空闲目录。

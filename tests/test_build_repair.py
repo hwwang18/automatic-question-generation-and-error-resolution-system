@@ -76,3 +76,36 @@ def test_orm_stale_run_cannot_commit_or_save_blocks():
     job.refresh_from_db()
     assert doc.page_count == 0
     assert job.status == "running" and job.run_token == new.run_token
+
+
+@pytest.mark.django_db
+def test_sqlite_temp_store_is_memory():
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute("PRAGMA temp_store;")
+        # SQLite 返回 2 表示 MEMORY 模式（0=DEFAULT, 1=FILE, 2=MEMORY）
+        assert cursor.fetchone()[0] == 2
+
+
+def test_worker_lock_uses_db_directory_for_file_db(tmp_path, settings):
+    db_file = tmp_path / "demo.sqlite3"
+    original_name = settings.DATABASES["default"]["NAME"]
+    settings.DATABASES["default"]["NAME"] = str(db_file)
+    code = (
+        "import os; os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings'); "
+        "import django; django.setup(); from app.worker.runner import worker_instance_lock; "
+        f"\nfrom django.conf import settings; settings.DATABASES['default']['NAME'] = {str(db_file)!r}\n"
+        "with worker_instance_lock(): pass\n"
+    )
+    try:
+        with worker_instance_lock():
+            lock_files = list(tmp_path.glob(".course-build-*.lock"))
+            assert len(lock_files) == 1
+            result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=os.environ.copy())
+            assert result.returncode != 0
+            assert "Worker" in result.stderr
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=os.environ.copy())
+        assert result.returncode == 0, result.stderr
+    finally:
+        settings.DATABASES["default"]["NAME"] = original_name
