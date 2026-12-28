@@ -1,17 +1,65 @@
 {% extends "base.html" %}
 {% load md_render %}
 {% block title %}班级聚合报告 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'teacher_dashboard' %}">教师工作台</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'teacher_courseware' classroom.class_id %}">{{ classroom.name }}</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">班级报告</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'teacher_courseware' classroom.class_id %}">管理课件</a>
+  <a class="button button--secondary button--sm" href="{% url 'teacher_questions' classroom.class_id %}">题库抽检</a>
+{% endblock %}
 
 {% block content %}
 <section class="page">
-  <p class="breadcrumb"><a href="/teacher/">教师工作台</a><span>/</span>班级报告</p>
-  <div class="page-heading"><div><span class="eyebrow">CLASS INSIGHTS</span><h1>班级聚合报告</h1>
-  <p class="lead">{{ classroom.name }} · 生成于 {{ report.generated_at }}</p></div></div>
-  <div class="metric-grid">
-    <div class="metric-card"><span class="metric-card__value">{{ report.students }}</span><span class="metric-card__label">班级学生</span></div>
-    <div class="metric-card"><span class="metric-card__value">{{ report.item_quality.needs_review|default:0 }}</span><span class="metric-card__label">待复核题目</span></div>
-    <div class="metric-card"><span class="metric-card__value">{{ report.item_quality.rejected|default:0 }}</span><span class="metric-card__label">已退回题目</span></div>
-    <div class="metric-card"><span class="metric-card__value">{{ report.item_quality.blocked|default:0 }}</span><span class="metric-card__label">阻塞错题</span></div>
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">CLASS INSIGHTS</span>
+      <h1>班级聚合报告</h1>
+      <p class="page-header__desc">{{ classroom.name }} · 仅展示班级聚合教学信号（不含学生个人作答明细）· 生成于 {{ report.generated_at|date:"Y-m-d H:i" }}</p>
+    </div>
+  </div>
+
+  <div class="kpi-grid kpi-grid--4">
+    <div class="kpi-tile">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon kpi-tile__icon--indigo" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">班级学生</span>
+      </div>
+      <span class="kpi-tile__val">{{ report.students }}</span>
+    </div>
+    <a class="kpi-tile {% if report.item_quality.needs_review %}kpi-tile--warn{% else %}kpi-tile--ok{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}?status=needs_review">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon {% if report.item_quality.needs_review %}kpi-tile__icon--amber{% else %}kpi-tile__icon--emerald{% endif %}" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">待复核题目</span>
+      </div>
+      <span class="kpi-tile__val">{{ report.item_quality.needs_review|default:0 }}</span>
+    </a>
+    <a class="kpi-tile" href="{% url 'teacher_questions' classroom.class_id %}?status=rejected">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon kpi-tile__icon--rose" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">已退回题目</span>
+      </div>
+      <span class="kpi-tile__val">{{ report.item_quality.rejected|default:0 }}</span>
+    </a>
+    <div class="kpi-tile {% if report.item_quality.blocked %}kpi-tile--danger{% endif %}">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">阻塞错题</span>
+      </div>
+      <span class="kpi-tile__val">{{ report.item_quality.blocked|default:0 }}</span>
+    </div>
   </div>
 
   <h2 class="section-title">共性薄弱知识点</h2>
@@ -31,20 +79,34 @@
       {% for item in report.kp_weakness %}
         <tr>
           <td><code class="id-chip" title="{{ item.kp_id }}">{{ item.kp_id|short_id:12 }}</code></td>
-          <td class="col-kp-name">{{ item.title }}</td>
-          <td>{{ item.unresolved_rate|default_if_none:"未评测" }}</td>
-          <td>{{ item.stubborn_rate|default_if_none:"未评测" }}</td>
-          <td>{{ item.blocked }}</td>
-          <td>
+          <td class="col-kp-name"><strong>{{ item.title }}</strong></td>
+          <td class="small">
+            {% if item.unresolved_rate is not None %}
+              <div class="ratio-cell">
+                <div class="ratio-bar"><div class="ratio-bar__fill" style="width:{% widthratio item.unresolved_rate 1 100 %}%"></div></div>
+                <span>{% widthratio item.unresolved_rate 1 100 %}%</span>
+              </div>
+            {% else %}<span class="muted">未评测</span>{% endif %}
+          </td>
+          <td class="small">
+            {% if item.stubborn_rate is not None %}
+              <div class="ratio-cell">
+                <div class="ratio-bar"><div class="ratio-bar__fill ratio-bar__fill--danger" style="width:{% widthratio item.stubborn_rate 1 100 %}%"></div></div>
+                <span>{% widthratio item.stubborn_rate 1 100 %}%</span>
+              </div>
+            {% else %}<span class="muted">未评测</span>{% endif %}
+          </td>
+          <td class="tabular">{{ item.blocked }}</td>
+          <td class="small">
             {% if item.top_wrong_question %}
               <code class="id-chip" title="{{ item.top_wrong_question }}">{{ item.top_wrong_question|short_id:12 }}</code>
             {% endif %}
             <strong>{{ item.top_wrong_option|default:"—" }}</strong>
           </td>
-          <td>{{ item.pages|join:", " }}</td>
+          <td class="small tabular">{{ item.pages|join:", " }}</td>
         </tr>
       {% empty %}
-        <tr><td colspan="7">暂无作答聚合数据。</td></tr>
+        <tr><td colspan="7" class="muted" style="text-align:center;padding:32px">暂无作答聚合数据。</td></tr>
       {% endfor %}
     </tbody>
   </table></div>

@@ -1,17 +1,230 @@
 {% extends "base.html" %}
-{% block title %}题目抽检 - {{ classroom.name }}{% endblock %}
+{% load md_render %}
+{% block title %}题库与抽检 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'teacher_dashboard' %}">教师工作台</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'teacher_courseware' classroom.class_id %}">{{ classroom.name }}</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">题库与抽检</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'teacher_courseware' classroom.class_id %}">管理课件</a>
+  <a class="button button--secondary button--sm" href="{% url 'teacher_class_report' classroom.class_id %}">班级报告</a>
+{% endblock %}
 
 {% block content %}
 <section class="page">
-  <p class="breadcrumb"><a href="/teacher/">教师工作台</a><span>/</span>题目抽检</p>
-  <div class="page-heading"><div><span class="eyebrow">QUESTION REVIEW</span><h1>题目抽检</h1>
-  <p class="lead">{{ classroom.name }} · 核对题目、标准答案与课件原文依据。</p></div>
-  <a class="button button--secondary" href="/teacher/classes/{{ classroom.class_id }}/report/">查看班级报告</a></div>
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">QUESTION REVIEW</span>
+      <h1>题库与抽检</h1>
+      <p class="page-header__desc">{{ classroom.name }} · 左右分栏高效核对题目、标准答案与原文依据；支持分页浏览与「卡片 / 紧凑表格」切换。</p>
+    </div>
+  </div>
 
-  {% for q in questions %}
-    {% include "teacher/partials/question_row.html" %}
-  {% empty %}
-    <div class="empty-state"><h2>当前没有可抽检的题目</h2><p>请先上传课件并等待建库完成。</p></div>
-  {% endfor %}
+  <!-- 单行 6 列可点击状态 KPI 条 -->
+  <div class="kpi-grid kpi-grid--6">
+    <a class="kpi-tile {% if filter_status == 'all' %}kpi-tile--active{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}{% if filter_doc %}?doc={{ filter_doc }}{% endif %}">
+      <span class="kpi-tile__val">{{ summary.all }}</span>
+      <span class="kpi-tile__lbl">全部题目</span>
+    </a>
+    <a class="kpi-tile {% if filter_status == 'active' %}kpi-tile--active{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}?status=active{% if filter_doc %}&doc={{ filter_doc }}{% endif %}">
+      <span class="kpi-tile__val">{{ summary.active }}</span>
+      <span class="kpi-tile__lbl">已开放</span>
+    </a>
+    <a class="kpi-tile {% if filter_status == 'unreviewed' %}kpi-tile--active{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}?status=unreviewed{% if filter_doc %}&doc={{ filter_doc }}{% endif %}">
+      <span class="kpi-tile__val">{{ summary.unreviewed }}</span>
+      <span class="kpi-tile__lbl">待抽检</span>
+    </a>
+    <a class="kpi-tile {% if filter_status == 'approved' %}kpi-tile--active{% else %}kpi-tile--ok{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}?status=approved{% if filter_doc %}&doc={{ filter_doc }}{% endif %}">
+      <span class="kpi-tile__val">{{ summary.approved }}</span>
+      <span class="kpi-tile__lbl">已合格</span>
+    </a>
+    <a class="kpi-tile {% if filter_status == 'needs_review' %}kpi-tile--active{% elif summary.needs_review %}kpi-tile--warn{% else %}kpi-tile--ok{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}?status=needs_review{% if filter_doc %}&doc={{ filter_doc }}{% endif %}">
+      <span class="kpi-tile__val">{{ summary.needs_review }}</span>
+      <span class="kpi-tile__lbl">待复核</span>
+      <span class="kpi-tile__hint">{% if summary.needs_review %}已自动拦截{% else %}全部过检{% endif %}</span>
+    </a>
+    <a class="kpi-tile {% if filter_status == 'rejected' %}kpi-tile--active{% endif %}" href="{% url 'teacher_questions' classroom.class_id %}?status=rejected{% if filter_doc %}&doc={{ filter_doc }}{% endif %}">
+      <span class="kpi-tile__val">{{ summary.rejected }}</span>
+      <span class="kpi-tile__lbl">已退回</span>
+    </a>
+  </div>
+
+  <form class="filter-bar" method="get" action="{% url 'teacher_questions' classroom.class_id %}">
+    <input type="hidden" name="view" value="{{ view_mode }}" />
+    <div class="field">
+      <label for="filter-doc">来源课件</label>
+      <select id="filter-doc" name="doc">
+        <option value="">全部课件</option>
+        {% for d in docs %}
+          <option value="{{ d.document_id }}" {% if filter_doc == d.document_id %}selected{% endif %}>{{ d.original_name }} (v{{ d.version }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter-kp">知识点</label>
+      <select id="filter-kp" name="kp">
+        <option value="">全部知识点</option>
+        {% for kp in kps %}
+          <option value="{{ kp.kp_id }}" {% if filter_kp == kp.kp_id %}selected{% endif %}>{{ kp.title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter-status">状态</label>
+      <select id="filter-status" name="status">
+        <option value="all" {% if filter_status == 'all' %}selected{% endif %}>全部状态</option>
+        <option value="active" {% if filter_status == 'active' %}selected{% endif %}>已开放</option>
+        <option value="unreviewed" {% if filter_status == 'unreviewed' %}selected{% endif %}>已开放 · 待抽检</option>
+        <option value="approved" {% if filter_status == 'approved' %}selected{% endif %}>已开放 · 已合格</option>
+        <option value="needs_review" {% if filter_status == 'needs_review' %}selected{% endif %}>待复核（拦截）</option>
+        <option value="rejected" {% if filter_status == 'rejected' %}selected{% endif %}>已退回/停用</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="filter-kind">题型来源</label>
+      <select id="filter-kind" name="kind">
+        <option value="all" {% if filter_kind == 'all' %}selected{% endif %}>全部</option>
+        <option value="base" {% if filter_kind == 'base' %}selected{% endif %}>原题</option>
+        <option value="variant" {% if filter_kind == 'variant' %}selected{% endif %}>错题变式（{{ summary.variant }}）</option>
+      </select>
+    </div>
+    <div class="field field--search">
+      <label for="filter-q">关键词</label>
+      <input id="filter-q" type="text" name="q" value="{{ filter_query }}" placeholder="搜题干、知识点或课件名" />
+    </div>
+    <button type="submit">筛选</button>
+    {% if has_active_filters %}
+      <a class="button button--quiet" href="{% url 'teacher_questions' classroom.class_id %}">重置</a>
+    {% endif %}
+  </form>
+
+  {% if batch_approve_ids %}
+    <form class="batch-bar" method="post"
+          action="{% url 'teacher_batch_approve_questions' classroom.class_id %}"
+          onsubmit="return confirm('确认将当前筛选结果中的 {{ batch_approve_ids|length }} 道已开放且未抽检题目批量标记为合格吗？（待复核与已退回题会被自动跳过）');">
+      {% csrf_token %}
+      <input type="hidden" name="return_query" value="{{ current_query }}" />
+      {% for qid in batch_approve_ids %}
+        <input type="hidden" name="q_ids" value="{{ qid }}" />
+      {% endfor %}
+      <p>当前筛选结果中有 <strong class="tabular">{{ batch_approve_ids|length }}</strong> 道已开放题目尚未标记抽检合格。</p>
+      <button type="submit" class="button button--secondary button--sm">批量通过当前筛选的已开放题（{{ batch_approve_ids|length }}）</button>
+    </form>
+  {% endif %}
+
+  <div class="toolbar">
+    <span class="small muted tabular">
+      {% if total_filtered %}
+        显示第 {{ page_obj.start_index }}–{{ page_obj.end_index }} 题，共 {{ total_filtered }} 题（第 {{ page_obj.number }}/{{ paginator.num_pages }} 页）
+      {% else %}
+        共 0 题
+      {% endif %}
+    </span>
+    <div class="segmented" role="group" aria-label="视图切换">
+      <a class="segmented__btn {% if view_mode == 'cards' %}segmented__btn--active{% endif %}"
+         href="?{% if view_query %}{{ view_query }}&{% endif %}view=cards">分栏卡片</a>
+      <a class="segmented__btn {% if view_mode == 'table' %}segmented__btn--active{% endif %}"
+         href="?{% if view_query %}{{ view_query }}&{% endif %}view=table">紧凑表格</a>
+    </div>
+  </div>
+
+  {% if view_mode == 'table' and questions %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>题干摘要</th>
+            <th>来源课件 / 知识点</th>
+            <th>状态</th>
+            <th>标准答案</th>
+            <th>快捷操作</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for q in questions %}
+          <tr>
+            <td style="min-width:280px;max-width:480px">
+              <div style="font-weight:600;color:var(--ink)">{{ q.stem|truncatechars:100 }}</div>
+              <details class="q-table-details" style="margin-top:4px">
+                <summary>展开选项与原文依据</summary>
+                <ul class="small" style="margin:6px 0 4px;padding-left:18px">
+                  {% for opt in q.options %}
+                    <li><strong>{{ opt.id }}.</strong> {{ opt.text }}{% if opt.id == q.answer %} <strong>（答案）</strong>{% endif %}{% if opt.why_wrong %} — <span class="muted">{{ opt.why_wrong }}</span>{% endif %}</li>
+                  {% endfor %}
+                </ul>
+                <blockquote class="xs" style="margin:4px 0 0">第 {{ q.evidence.page }} 页 / {{ q.evidence.match }}：「{{ q.evidence.quote }}」</blockquote>
+              </details>
+            </td>
+            <td class="small">
+              <div><strong>{{ q.doc_name|default:"未关联课件" }}</strong></div>
+              <div class="xs muted">{{ q.kp_title|default:q.kp_id }}</div>
+            </td>
+            <td>
+              <span class="badge badge--{{ q.status|slugify }}">{{ q.status }}</span>
+              {% if q.q_id in approved_ids %}<div class="xs" style="color:var(--success);margin-top:3px">已抽检合格</div>{% endif %}
+            </td>
+            <td class="small"><strong>{{ q.answer }}</strong></td>
+            <td>
+              {% if q.status == "active" %}
+                <div class="doc-actions">
+                  <form class="inline-form" method="post" action="{% url 'teacher_review_question' classroom.class_id q.q_id %}">
+                    {% csrf_token %}
+                    <button type="submit" name="decision" value="approved" class="button button--secondary button--sm">合格</button>
+                  </form>
+                  <form class="inline-form" method="post" action="{% url 'teacher_review_question' classroom.class_id q.q_id %}">
+                    {% csrf_token %}
+                    <button type="submit" name="decision" value="rejected" class="button button--danger button--sm">退回</button>
+                  </form>
+                </div>
+              {% else %}
+                <span class="xs muted">—</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    {% for q in questions %}
+      {% include "teacher/partials/question_row.html" %}
+    {% empty %}
+      <div class="empty-state">
+        <h2>{% if filter_status == 'needs_review' %}太棒了，当前没有待复核题目{% elif has_active_filters %}没有符合条件的题目{% else %}当前没有可抽检的题目{% endif %}</h2>
+        <p>{% if filter_status == 'needs_review' %}所有生成题目均已通过自动校验（引文定位、选项唯一性、答案防泄露等）。{% elif has_active_filters %}可以调整或重置上方筛选条件。{% else %}请先上传课件并等待建库完成。{% endif %}</p>
+        <div class="action-row action-row--center">
+          {% if has_active_filters %}
+            <a class="button button--secondary" href="{% url 'teacher_questions' classroom.class_id %}">查看全部题目</a>
+          {% else %}
+            <a class="button" href="{% url 'teacher_courseware' classroom.class_id %}">去上传课件 →</a>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  {% endif %}
+
+  {% if paginator.num_pages > 1 %}
+  <nav class="pagination" aria-label="分页导航">
+    <span class="page-info">第 {{ page_obj.start_index }}–{{ page_obj.end_index }} 题 / 共 {{ total_filtered }} 题</span>
+    <div class="page-links">
+      {% if page_obj.has_previous %}
+        <a class="page-btn" href="?{% if base_query %}{{ base_query }}&{% endif %}page=1">首页</a>
+        <a class="page-btn" href="?{% if base_query %}{{ base_query }}&{% endif %}page={{ page_obj.previous_page_number }}">← 上页</a>
+      {% else %}
+        <span class="page-btn page-btn--disabled">← 上页</span>
+      {% endif %}
+      <span class="page-btn page-btn--active">{{ page_obj.number }} / {{ paginator.num_pages }}</span>
+      {% if page_obj.has_next %}
+        <a class="page-btn" href="?{% if base_query %}{{ base_query }}&{% endif %}page={{ page_obj.next_page_number }}">下页 →</a>
+        <a class="page-btn" href="?{% if base_query %}{{ base_query }}&{% endif %}page={{ paginator.num_pages }}">末页</a>
+      {% else %}
+        <span class="page-btn page-btn--disabled">下页 →</span>
+      {% endif %}
+    </div>
+  </nav>
+  {% endif %}
 </section>
 {% endblock %}

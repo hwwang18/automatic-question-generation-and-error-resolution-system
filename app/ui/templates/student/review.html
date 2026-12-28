@@ -1,31 +1,65 @@
 {% extends "base.html" %}
 {% load md_render %}
 {% block title %}复盘 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'student_dashboard' %}">我的班级</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'student_class_home' classroom.class_id %}">{{ classroom.name }}</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">复盘报告</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'student_practice' classroom.class_id %}">返回做题</a>
+  <form class="inline-form" method="post" action="{% url 'student_generate_review' classroom.class_id %}">
+    {% csrf_token %}<button class="button--sm" type="submit">生成最新复盘 →</button>
+  </form>
+{% endblock %}
+
 {% block content %}
 <section class="page">
-<p class="breadcrumb"><a href="{% url 'student_dashboard' %}">我的班级</a><span>/</span>复盘报告</p>
-<div class="page-heading"><div><span class="eyebrow">LEARNING REVIEW</span><h1>学习复盘</h1>
-<p class="lead">{{ classroom.name }} · 回顾薄弱知识点，安排下一轮练习。</p></div>
-<form method="post" action="{% url 'student_generate_review' classroom.class_id %}">
-  {% csrf_token %}<button type="submit">生成最新复盘 →</button>
-</form></div>
-<p>本轮已完成 {{ done }}/{{ limit }} 题。{% if done >= limit %}请生成复盘后开始下一轮。{% endif %}</p>
-{% if report %}
-  <div class="metric-grid">
-    <div class="metric-card"><span class="metric-card__value">{{ report.summary.attempts|default:0 }}</span><span class="metric-card__label">本次作答</span></div>
-    <div class="metric-card"><span class="metric-card__value">{{ report.summary.wrong|default:0 }}</span><span class="metric-card__label">本次答错</span></div>
-    <div class="metric-card"><span class="metric-card__value">{{ report.summary.RESOLVED|default:0 }}</span><span class="metric-card__label">已消解知识点</span></div>
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">LEARNING REVIEW</span>
+      <h1>学习复盘</h1>
+      <p class="page-header__desc">{{ classroom.name }} · 本轮已完成 <strong class="tabular">{{ done }} / {{ limit }}</strong> 题。{% if done >= limit %}请生成复盘后开始下一轮。{% endif %}</p>
+    </div>
   </div>
-  <h2 class="section-title">复盘内容</h2><div class="report-text md-body">{{ report.narrative_md|render_markdown }}</div>
-{% else %}<div class="empty-state"><h2>还没有复盘报告</h2><p>完成练习后，点击“生成最新复盘”查看学习建议。</p></div>{% endif %}
-{% if plan %}<h2 class="section-title">三轮复习计划</h2><ol class="plan-list">
-  {% for round in plan.rounds %}
-    <li><span><strong>{{ round.goal }}</strong><br><span class="small muted">{{ round.count }} 题</span></span>
-      {% if round.count %}{% for wid in round.wrong_ids %}
-        <a href="{% url 'student_continue_wrong' classroom.class_id wid %}">练习知识点 {{ forloop.counter }} →</a>
-      {% endfor %}{% endif %}</li>
-  {% endfor %}</ol>
-  <p class="small">预计 {{ plan.estimate_min }} 分钟。</p>
-{% endif %}
+
+  {% if report %}
+    <div class="kpi-grid">
+      <a class="kpi-tile" href="{% url 'student_history' classroom.class_id %}">
+        <span class="kpi-tile__val">{{ report.summary.attempts|default:0 }}</span>
+        <span class="kpi-tile__lbl">本次作答</span>
+      </a>
+      <a class="kpi-tile" href="{% url 'student_history' classroom.class_id %}?result=wrong">
+        <span class="kpi-tile__val">{{ report.summary.wrong|default:0 }}</span>
+        <span class="kpi-tile__lbl">本次答错</span>
+      </a>
+      <a class="kpi-tile kpi-tile--ok" href="{% url 'student_wrong_book' classroom.class_id %}?state=resolved">
+        <span class="kpi-tile__val">{{ report.summary.RESOLVED|default:0 }}</span>
+        <span class="kpi-tile__lbl">已消解知识点</span>
+      </a>
+    </div>
+    <h2 class="section-title">复盘内容</h2><div class="report-text md-body">{{ report.narrative_md|render_markdown }}</div>
+  {% else %}
+    <div class="empty-state">
+      <h2>还没有复盘报告</h2>
+      <p>完成练习后，点击右上角“生成最新复盘”查看学习建议。</p>
+      <div class="action-row action-row--center">
+        <a class="button button--secondary" href="{% url 'student_practice' classroom.class_id %}">去练习工作区 →</a>
+      </div>
+    </div>
+  {% endif %}
+  {% if plan %}<h2 class="section-title">三轮复习计划</h2><ol class="plan-list">
+    {% for round in plan.rounds %}
+      <li>
+        <span style="flex:1"><strong>{{ round.goal }}</strong><br><span class="xs muted">{{ round.count }} 题</span></span>
+        {% if round.count %}{% for wid in round.wrong_ids %}
+          <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id wid %}">练习知识点 {{ forloop.counter }} →</a>
+        {% endfor %}{% endif %}
+      </li>
+    {% endfor %}</ol>
+    <p class="small muted">预计 {{ plan.estimate_min }} 分钟。</p>
+  {% endif %}
 </section>
 {% endblock %}

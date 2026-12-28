@@ -1,12 +1,26 @@
 {% extends "base.html" %}
 {% block title %}建库任务进度 - {{ job.job_id }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'teacher_dashboard' %}">教师工作台</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'teacher_courseware' classroom.class_id %}">课件与建库</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">建库进度</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'teacher_courseware' classroom.class_id %}">返回课件列表</a>
+  <a class="button button--quiet button--sm" href="{% url 'teacher_download_document' classroom.class_id job.document_id %}">下载原件</a>
+{% endblock %}
 
 {% block content %}
-<section class="page page--narrow">
-  <p class="breadcrumb"><a href="/teacher/">教师工作台</a><span>/</span>建库进度</p>
-  <div class="page-heading"><div><span class="eyebrow">BUILD PROGRESS</span><h1>建库任务状态</h1>
-  <p class="lead">{{ classroom.name }} · {{ job.file_type|upper }} · 课件版本 <code>{{ job.document_id }}</code></p></div></div>
-  <div class="action-row"><a class="button button--secondary" href="/teacher/classes/{{ classroom.class_id }}/documents/{{ job.document_id }}/">下载原件</a></div>
+<section class="page page--wide">
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">BUILD PROGRESS</span>
+      <h1>建库任务状态</h1>
+      <p class="page-header__desc">{{ classroom.name }} · {{ job.file_type|upper }} · 课件版本 <code>{{ job.document_id }}</code></p>
+    </div>
+  </div>
 
   {% include "teacher/partials/job_status_card.html" %}
 </section>

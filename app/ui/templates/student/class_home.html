@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}学习总览 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'student_dashboard' %}">我的班级</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">{{ classroom.name }} · 学习总览</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--sm" href="{% url 'student_practice' classroom.class_id %}">进入做题工作区 →</a>
+{% endblock %}
+
+{% block content %}
+<section class="page">
+  <div class="hero-banner">
+    <div style="flex:1;min-width:0">
+      <span class="hero-banner__eyebrow">CLASS OVERVIEW</span>
+      <h1>{{ classroom.name }}</h1>
+      <p>掌握当前待做应做题、本轮作答进度与错题消解状态；点击任意卡片直接跳转。</p>
+      <div class="hero-progress">
+        <div class="hero-progress__label">
+          <span>题库完成度</span>
+          <span>{{ rail.done_count_all }} / {{ rail.base_total }} 题（{{ rail.done_pct }}%）</span>
+        </div>
+        <div class="hero-progress__track"><div class="hero-progress__fill" style="width: {{ rail.done_pct }}%"></div></div>
+      </div>
+    </div>
+    <div class="hero-banner__actions">
+      <a class="hero-btn-primary" href="{% url 'student_practice' classroom.class_id %}">开始练习 →</a>
+      <a class="hero-btn-ghost" href="{% url 'student_history' classroom.class_id %}">已做记录</a>
+    </div>
+  </div>
+
+  <div class="kpi-grid kpi-grid--4">
+    <a class="kpi-tile" href="{% url 'student_practice' classroom.class_id %}">
+      <div class="kpi-tile__top"><span class="kpi-tile__icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg></span><span class="kpi-tile__lbl">待做应做题</span></div>
+      <span class="kpi-tile__val">{{ rail.todo_count }}</span>
+      <span class="kpi-tile__hint">含未做原题与待练变式</span>
+    </a>
+    <a class="kpi-tile" href="{% url 'student_history' classroom.class_id %}">
+      <div class="kpi-tile__top"><span class="kpi-tile__icon kpi-tile__icon--indigo" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg></span><span class="kpi-tile__lbl">本轮已作答</span></div>
+      <span class="kpi-tile__val">{{ done }} / {{ limit }}</span>
+      <span class="kpi-tile__hint">查看历史答案与解析</span>
+    </a>
+    <a class="kpi-tile {% if wrong_open %}kpi-tile--warn{% else %}kpi-tile--ok{% endif %}" href="{% url 'student_wrong_book' classroom.class_id %}?state=open">
+      <div class="kpi-tile__top"><span class="kpi-tile__icon {% if wrong_open %}kpi-tile__icon--amber{% else %}kpi-tile__icon--emerald{% endif %}" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="kpi-tile__lbl">待消解错题</span></div>
+      <span class="kpi-tile__val">{{ wrong_open }}</span>
+    </a>
+    <a class="kpi-tile kpi-tile--ok" href="{% url 'student_wrong_book' classroom.class_id %}?state=resolved">
+      <div class="kpi-tile__top"><span class="kpi-tile__icon kpi-tile__icon--emerald" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span><span class="kpi-tile__lbl">已消解知识点</span></div>
+      <span class="kpi-tile__val">{{ resolved_count }}</span>
+    </a>
+  </div>
+
+  <div class="bento-grid">
+    <div class="panel">
+      <div class="section-head">
+        <h2>按课件开始练习</h2>
+        <a class="small" href="{% url 'student_practice' classroom.class_id %}">打开完整答题卡 →</a>
+      </div>
+      {% if courseware_groups %}
+      <div class="courseware-study-grid">
+        {% for group in courseware_groups %}
+        <article class="courseware-study-card">
+          <div class="courseware-study-card__head">
+            <div>
+              <h3 class="courseware-study-card__title">{{ group.doc_name }}</h3>
+              <div class="courseware-study-card__meta">
+                {% if group.file_type %}<span class="badge badge--{{ group.file_type }}">{{ group.file_type|upper }}</span>{% endif %}
+                {% if group.page_count %}<span>{{ group.page_count }} 页</span>{% endif %}
+                {% if group.version %}<span>v{{ group.version }}</span>{% endif %}
+              </div>
+            </div>
+            {% if group.variant_todo_count and group.first_variant_url %}
+              <a class="variant-pill" href="{{ group.first_variant_url }}">★ 变式 {{ group.variant_todo_count }}</a>
+            {% endif %}
+          </div>
+
+          <div class="courseware-study-card__progress">
+            <div class="courseware-study-card__stats">
+              <span>已完成 <strong>{{ group.done_count }}</strong> / {{ group.total_count }} 题</span>
+              <span>{% if group.todo_count %}剩余 <strong>{{ group.todo_count }}</strong> 题{% else %}<strong style="color:var(--success)">已练完</strong>{% endif %}</span>
+            </div>
+            <div class="rail-bar"><div class="rail-bar__fill" style="width: {{ group.done_pct }}%"></div></div>
+          </div>
+
+          <div class="courseware-study-card__foot">
+            <span class="xs muted tabular">答对 {{ group.correct_count }} · 答错 {{ group.wrong_count }}</span>
+            {% if group.first_todo_url %}
+              <a class="button button--sm" href="{{ group.first_todo_url }}">
+                {% if group.done_count %}继续练习 →{% else %}开始练习 →{% endif %}
+              </a>
+            {% else %}
+              <a class="button button--secondary button--sm" href="{{ group.history_url }}">查看记录 →</a>
+            {% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
+        <div class="empty-state" style="padding:36px 20px;box-shadow:none;border:0">
+          <h2>当前没有可练习的课件</h2>
+          <p>请等待教师上传课件并开放题目。</p>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="panel">
+      <div class="section-head">
+        <h2>待消解错题</h2>
+        <a class="small" href="{% url 'student_wrong_book' classroom.class_id %}">全部错题 →</a>
+      </div>
+      {% if recent_wrong %}
+      <div class="state-list">
+        {% for item in recent_wrong %}
+          <article class="state-row" style="box-shadow:none;padding:13px 15px">
+            <div>
+              <h2 style="font-size:.92rem">{{ item.kp.title }}</h2>
+              <p class="xs muted"><span class="badge badge--{{ item.state|lower }}">{{ item.state }}</span> {{ item.state_label }} · 变式 {{ item.variant_count }}/{{ item.max_variants }}</p>
+            </div>
+            <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">继续消解 →</a>
+          </article>
+        {% endfor %}
+      </div>
+      {% else %}
+        <p class="small muted" style="margin:0">目前没有待消解的错题。</p>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

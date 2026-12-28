@@ -1,0 +1,93 @@
+<div id="courseware-table-wrap"
+     {% if has_active_jobs %}
+       hx-get="{% url 'teacher_courseware' classroom.class_id %}?partial=1"
+       hx-trigger="every 3s"
+       hx-swap="outerHTML"
+     {% endif %}>
+{% if doc_rows %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="col-kp-name">课件文件</th>
+          <th>版本 / 大小</th>
+          <th>建库状态与进度</th>
+          <th>产出题目（可点击筛选）</th>
+          <th>上传时间</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in doc_rows %}
+        <tr>
+          <td class="col-kp-name">
+            <strong>{{ row.doc.original_name }}</strong>
+            <div class="xs muted" style="margin-top:4px">
+              <span class="badge badge--{{ row.doc.file_type }}">{{ row.doc.file_type|upper }}</span>
+              {% if row.doc.page_count %}{{ row.doc.page_count }} 页{% else %}待解析{% endif %}
+            </div>
+          </td>
+          <td class="small tabular">
+            <div><strong>v{{ row.doc.version }}</strong></div>
+            <div class="muted xs">{{ row.size_label }}</div>
+          </td>
+          <td style="min-width:210px">
+            {% if row.job %}
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <span class="badge badge--{{ row.job.status }}">{{ row.job.status }}</span>
+                <span class="xs muted tabular">{{ row.progress.percent }}%</span>
+              </div>
+              <div class="job-progress job-progress--sm" role="progressbar" aria-valuenow="{{ row.progress.percent }}" aria-valuemin="0" aria-valuemax="100">
+                <div class="job-progress__bar job-progress__bar--{{ row.progress.bar_state }}" style="width: {{ row.progress.percent }}%"></div>
+              </div>
+              <div class="xs muted">{{ row.progress.stage_label }}</div>
+            {% else %}
+              <span class="muted xs">无建库记录</span>
+            {% endif %}
+          </td>
+          <td class="small">
+            <div class="xs muted" style="margin-bottom:5px">知识点：<strong class="tabular">{{ row.kp_count }}</strong></div>
+            <div class="action-row" style="gap:5px">
+              <a class="stat-link stat-link--ok xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=active">开放 {{ row.active_q }}</a>
+              <a class="stat-link {% if row.needs_review_q %}stat-link--warn{% else %}stat-link--muted{% endif %} xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=needs_review">待复核 {{ row.needs_review_q }}</a>
+              {% if row.rejected_q %}
+                <a class="stat-link stat-link--muted xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=rejected">已停用 {{ row.rejected_q }}</a>
+              {% endif %}
+            </div>
+          </td>
+          <td class="xs muted tabular">{{ row.doc.created_at|date:"Y-m-d H:i" }}</td>
+          <td>
+            <div class="doc-actions">
+              {% if row.job %}
+                <a class="button button--secondary button--sm" href="{% url 'teacher_job_status' classroom.class_id row.job.job_id %}">进度</a>
+              {% endif %}
+              <a class="button button--secondary button--sm" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}">查看题目</a>
+              <a class="button button--quiet button--sm" href="{% url 'teacher_download_document' classroom.class_id row.doc.document_id %}">下载</a>
+              {% if row.job and row.job.status in 'failed,interrupted' and row.job.retry_count < 3 %}
+                <form class="inline-form" method="post" action="{% url 'teacher_retry_job' classroom.class_id row.job.job_id %}">
+                  {% csrf_token %}
+                  <button class="button button--secondary button--sm" type="submit">重试</button>
+                </form>
+              {% endif %}
+              {% if row.active_q > 0 %}
+                <form class="inline-form" method="post"
+                      action="{% url 'teacher_deactivate_document' classroom.class_id row.doc.document_id %}"
+                      onsubmit="return confirm('确定停用「{{ row.doc.original_name }}」下的 {{ row.active_q }} 道已开放题目吗？历史作答将保留，学生将不再收到这些题目。');">
+                  {% csrf_token %}
+                  <button class="button button--danger button--sm" type="submit">停用题目</button>
+                </form>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <div class="empty-state">
+    <h2>还没有上传课件</h2>
+    <p>在上方拖拽或选择一个 .pptx / 有文字层的 .pdf 文件，系统会自动抽取知识点并生成题目。</p>
+  </div>
+{% endif %}
+</div>

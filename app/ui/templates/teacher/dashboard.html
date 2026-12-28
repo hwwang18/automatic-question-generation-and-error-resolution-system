@@ -1,35 +1,217 @@
 {% extends "base.html" %}
 {% block title %}教师工作台{% endblock %}
+{% block topbar_breadcrumb %}<span class="breadcrumb__current">教师工作台</span>{% endblock %}
+{% block topbar_actions %}
+  {% if primary_card %}
+    <a class="button button--secondary button--sm" href="{% url 'teacher_courseware' primary_card.cls.class_id %}">管理课件</a>
+    <a class="button button--sm" href="{% url 'teacher_questions' primary_card.cls.class_id %}">进入题库抽检</a>
+  {% endif %}
+{% endblock %}
 
 {% block content %}
 <section class="page">
-  <div class="page-heading"><div><span class="eyebrow">TEACHER WORKSPACE</span><h1>教师工作台</h1>
-  <p class="lead">管理负责班级的课件、题目质量与学习情况。</p></div></div>
-  <div class="card-grid">
-  {% for cls in classes %}
-    <article class="class-card">
-      <span class="eyebrow">班级 · {{ cls.class_id }}</span>
-      <h2>{{ cls.name }}</h2>
-      <p class="small">{{ cls.student_ids|length }} 位学生</p>
+  <div class="hero-banner">
+    <div>
+      <span class="hero-banner__eyebrow">TEACHER COMMAND CENTER</span>
+      <h1>欢迎回来，{{ user.display_name|default:user.username }}</h1>
+      <p>当前管理 <strong>{{ totals.classes }}</strong> 个班级、<strong>{{ totals.students }}</strong> 位学生。所有数据卡片均支持一键钻取至对应管理视图。</p>
+    </div>
+    {% if primary_card %}
+    <div class="hero-banner__actions">
+      <a class="hero-btn-primary" href="{% url 'teacher_courseware' primary_card.cls.class_id %}">管理全部课件 →</a>
+      <a class="hero-btn-ghost" href="{% url 'teacher_questions' primary_card.cls.class_id %}">抽检题库</a>
+    </div>
+    {% endif %}
+  </div>
 
-      <form method="post"
-            action="/teacher/classes/{{ cls.class_id }}/documents/"
-            enctype="multipart/form-data">
-        {% csrf_token %}
-        <div class="field"><label for="file-{{ cls.class_id }}">上传课件</label>
-        <input id="file-{{ cls.class_id }}" type="file" name="file" accept=".pptx,.pdf" required />
-        <span class="helper">支持 PPTX 或有文字层的 PDF</span></div>
-        <button type="submit">上传并建库 →</button>
-      </form>
-
-      <div class="action-row">
-        <a href="/teacher/classes/{{ cls.class_id }}/questions/">题目抽检</a>
-        <a href="/teacher/classes/{{ cls.class_id }}/report/">班级报告</a>
+  {% if primary_card %}
+  <div class="kpi-grid kpi-grid--4">
+    <a class="kpi-tile" href="{% url 'teacher_courseware' primary_card.cls.class_id %}">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">已传课件</span>
       </div>
-    </article>
-  {% empty %}
-    <div class="empty-state"><h2>暂无负责的班级</h2><p>班级分配完成后会显示在这里。</p></div>
-  {% endfor %}
+      <span class="kpi-tile__val">{{ totals.docs }}</span>
+      <span class="kpi-tile__hint">查看版本、进度与停用</span>
+    </a>
+
+    <a class="kpi-tile" href="{% url 'teacher_questions' primary_card.cls.class_id %}?status=active">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon kpi-tile__icon--emerald" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">开放题目</span>
+      </div>
+      <span class="kpi-tile__val">{{ totals.active_q }}</span>
+      <span class="kpi-tile__hint">已通过校验并投放学生</span>
+    </a>
+
+    <a class="kpi-tile" href="{% url 'teacher_questions' primary_card.cls.class_id %}?status=unreviewed">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon kpi-tile__icon--indigo" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">待抽检</span>
+      </div>
+      <span class="kpi-tile__val">{{ totals.unreviewed_q }}</span>
+      <span class="kpi-tile__hint">支持按课件筛选与批量通过</span>
+    </a>
+
+    <a class="kpi-tile {% if totals.needs_review_q %}kpi-tile--warn{% else %}kpi-tile--ok{% endif %}" href="{% url 'teacher_questions' primary_card.cls.class_id %}?status=needs_review">
+      <div class="kpi-tile__top">
+        <span class="kpi-tile__icon {% if totals.needs_review_q %}kpi-tile__icon--amber{% else %}kpi-tile__icon--emerald{% endif %}" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </span>
+        <span class="kpi-tile__lbl">待复核</span>
+      </div>
+      <span class="kpi-tile__val">{{ totals.needs_review_q }}</span>
+      <span class="kpi-tile__hint">{% if totals.needs_review_q %}未过校验已拦截，点击处理{% else %}质检全部通过{% endif %}</span>
+    </a>
+  </div>
+  {% endif %}
+
+  <div class="bento-grid">
+    <!-- 左栏：近期课件与建库流水线 -->
+    <div class="bento-stack">
+      <div class="panel">
+        <div class="section-head">
+          <h2>近期课件与建库流水线</h2>
+          {% if primary_card %}
+            <a class="small" href="{% url 'teacher_courseware' primary_card.cls.class_id %}">查看全部 →</a>
+          {% endif %}
+        </div>
+        {% if recent_docs %}
+          <div class="table-wrap" style="box-shadow:none">
+            <table style="min-width:560px">
+              <thead>
+                <tr>
+                  <th>课件</th>
+                  <th>状态与进度</th>
+                  <th>题目产出</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+              {% for row in recent_docs %}
+                <tr>
+                  <td class="col-kp-name">
+                    <strong>{{ row.doc.original_name }}</strong>
+                    <div class="xs muted" style="margin-top:3px">
+                      <span class="badge badge--{{ row.doc.file_type }}">{{ row.doc.file_type|upper }}</span>
+                      v{{ row.doc.version }} · {{ row.cls.name }}
+                    </div>
+                  </td>
+                  <td style="min-width:160px">
+                    {% if row.job %}
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                        <span class="badge badge--{{ row.job.status }}">{{ row.job.status }}</span>
+                        <span class="xs muted tabular">{{ row.progress.percent }}%</span>
+                      </div>
+                      <div class="job-progress job-progress--sm"><div class="job-progress__bar job-progress__bar--{{ row.progress.bar_state }}" style="width: {{ row.progress.percent }}%"></div></div>
+                    {% else %}
+                      <span class="xs muted">—</span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    <div class="action-row" style="gap:5px">
+                      <a class="stat-link stat-link--ok xs" href="{% url 'teacher_questions' row.cls.class_id %}?doc={{ row.doc.document_id }}&status=active">开放 {{ row.active_q }}</a>
+                      <a class="stat-link {% if row.needs_review_q %}stat-link--warn{% else %}stat-link--muted{% endif %} xs" href="{% url 'teacher_questions' row.cls.class_id %}?doc={{ row.doc.document_id }}&status=needs_review">待复核 {{ row.needs_review_q }}</a>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="doc-actions">
+                      <a class="button button--secondary button--sm" href="{% url 'teacher_questions' row.cls.class_id %}?doc={{ row.doc.document_id }}">看题</a>
+                      {% if row.job %}<a class="button button--quiet button--sm" href="{% url 'teacher_job_status' row.cls.class_id row.job.job_id %}">进度</a>{% endif %}
+                    </div>
+                  </td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% else %}
+          <div class="empty-state" style="padding:36px 20px;box-shadow:none;border:0">
+            <h2>还没有上传过课件</h2>
+            <p>使用右侧拖拽区上传第一份 .pptx 或有文字层的 .pdf 课件。</p>
+          </div>
+        {% endif %}
+      </div>
+
+      {% if class_cards|length > 1 %}
+      <div class="panel">
+        <div class="section-head"><h2>全部负责班级（{{ class_cards|length }}）</h2></div>
+        <div class="card-grid" style="grid-template-columns:repeat(auto-fill,minmax(280px,1fr))">
+          {% for card in class_cards %}
+          <article class="class-card" style="box-shadow:none">
+            <div class="class-card__head">
+              <div>
+                <span class="xs muted">{{ card.cls.class_id }} · {{ card.cls.student_ids|length }} 位学生</span>
+                <h2 class="class-card__title"><a href="{% url 'teacher_courseware' card.cls.class_id %}">{{ card.cls.name }}</a></h2>
+              </div>
+            </div>
+            <div class="kpi-grid kpi-grid--compact">
+              <a class="kpi-tile" href="{% url 'teacher_courseware' card.cls.class_id %}"><span class="kpi-tile__val">{{ card.doc_count }}</span><span class="kpi-tile__lbl">课件</span></a>
+              <a class="kpi-tile" href="{% url 'teacher_questions' card.cls.class_id %}?status=active"><span class="kpi-tile__val">{{ card.active_q_count }}</span><span class="kpi-tile__lbl">开放题</span></a>
+              <a class="kpi-tile {% if card.needs_review_count %}kpi-tile--warn{% else %}kpi-tile--ok{% endif %}" href="{% url 'teacher_questions' card.cls.class_id %}?status=needs_review"><span class="kpi-tile__val">{{ card.needs_review_count }}</span><span class="kpi-tile__lbl">待复核</span></a>
+            </div>
+          </article>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    <!-- 右栏：快速上传 + 当前班级快捷面板 -->
+    <div class="bento-stack">
+      {% if primary_card %}
+      <div class="panel">
+        <div class="section-head">
+          <h2>快速上传课件</h2>
+          <span class="badge">{{ primary_card.cls.name }}</span>
+        </div>
+        <form class="dropzone dropzone--compact"
+              method="post"
+              action="{% url 'teacher_upload_document' primary_card.cls.class_id %}"
+              enctype="multipart/form-data">
+          {% csrf_token %}
+          <input id="file-{{ primary_card.cls.class_id }}" class="dropzone__input" type="file" name="file" accept=".pptx,.pdf" required aria-label="上传课件到 {{ primary_card.cls.name }}" />
+          <div class="dropzone__info">
+            <div class="dropzone__icon" aria-hidden="true">
+              <svg class="icon icon--lg" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </div>
+            <div>
+              <div class="dropzone__title">拖拽文件到此，或点击浏览</div>
+              <div class="dropzone__sub">支持 .pptx 或有文字层的 .pdf（≤ 50 MB）</div>
+              <div class="dropzone__file"></div>
+            </div>
+          </div>
+          <button type="submit">上传并启动自动建库 →</button>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="section-head"><h2>班级快捷入口</h2></div>
+        <div class="bento-stack" style="gap:10px">
+          <div class="small muted">班级：<strong>{{ primary_card.cls.name }}</strong> · {{ primary_card.cls.student_ids|length }} 位学生</div>
+          {% if primary_card.latest_job %}
+            <a class="job-strip" href="{% url 'teacher_job_status' primary_card.cls.class_id primary_card.latest_job.job_id %}">
+              <span>最近任务：<strong>{{ primary_card.latest_job_progress.stage_label }}</strong></span>
+              <span class="badge badge--{{ primary_card.latest_job.status }}">{{ primary_card.latest_job.status }}</span>
+            </a>
+          {% endif %}
+          <div class="action-row">
+            <a class="button button--secondary button--sm" href="{% url 'teacher_courseware' primary_card.cls.class_id %}">管理课件</a>
+            <a class="button button--secondary button--sm" href="{% url 'teacher_questions' primary_card.cls.class_id %}">题库抽检</a>
+            <a class="button button--secondary button--sm" href="{% url 'teacher_class_report' primary_card.cls.class_id %}">班级报告</a>
+          </div>
+        </div>
+      </div>
+      {% else %}
+        <div class="empty-state"><h2>暂无负责的班级</h2><p>班级分配完成后会显示在这里。</p></div>
+      {% endif %}
+    </div>
   </div>
 </section>
 {% endblock %}

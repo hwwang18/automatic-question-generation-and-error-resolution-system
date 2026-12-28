@@ -1,47 +1,280 @@
 {% extends "base.html" %}
 {% load md_render %}
-{% block title %}练习 - {{ classroom.name }}{% endblock %}
+{% block title %}做题与题单 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'student_dashboard' %}">我的班级</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'student_class_home' classroom.class_id %}">{{ classroom.name }}</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">做题与题单</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'student_history' classroom.class_id %}">已做记录</a>
+  <a class="button button--secondary button--sm" href="{% url 'student_wrong_book' classroom.class_id %}">错题本</a>
+{% endblock %}
+
 {% block content %}
-<section class="page page--narrow">
-  <p class="breadcrumb"><a href="{% url 'student_dashboard' %}">我的班级</a><span>/</span>{{ classroom.name }} · 练习</p>
-  <div class="page-heading"><div><span class="eyebrow">PRACTICE</span><h1>章节练习</h1>
-  <p class="lead">{{ classroom.name }} · 认真阅读题干后选择一个答案。</p></div>
-  <a class="button button--secondary" href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a></div>
-  {% if question %}
-  <form class="question-card" method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
-        hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result"
-        hx-disabled-elt="find button[type=submit]">
-    {% csrf_token %}
-    <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
-    {% if question.variant_assignment_id %}
-    <input type="hidden" name="variant_assignment_id" value="{{ question.variant_assignment_id }}">
-    {% endif %}
-    <input type="hidden" name="latency_s" value="0">
-    <div class="question-card__top"><span class="badge">单选题</span>
-    {% if question.variant_assignment_id %}<span class="badge badge--pending">错题变式</span>{% endif %}</div>
-    <div class="question-stem">{{ question.stem|render_stem }}</div>
-    <div class="option-list">
-    {% for option in question.options %}
-      <label class="option"><input type="radio" name="selected_option" value="{{ option.id }}" required>
-      <span class="option-id">{{ option.id }}</span><span>{{ option.text }}</span></label>
-    {% endfor %}
+<section class="page">
+  <!-- 3 栏桌面刷题工作室：[左侧黑金导航] | [中央宽阔做题舞台] | [右侧 6 列答题卡矩阵] -->
+  <div class="studio-layout">
+    <div class="practice-main">
+      {% if question %}
+        <form id="practice-form" class="question-card" method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
+              hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result"
+              hx-disabled-elt="find button[type=submit]">
+          {% csrf_token %}
+          <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
+          {% if question.variant_assignment_id %}
+          <input type="hidden" name="variant_assignment_id" value="{{ question.variant_assignment_id }}">
+          {% endif %}
+          <input type="hidden" name="latency_s" value="0">
+
+          <div class="question-card__top">
+            <div class="action-row" style="gap:7px">
+              <span class="badge">单选题</span>
+              {% if question.variant_assignment_id %}<span class="badge badge--variant">错题变式</span>{% endif %}
+              <span class="xs muted tabular">本轮 {{ done }} / {{ limit }}</span>
+            </div>
+            {% if current_kp_title or current_doc_name %}
+              <span class="question-card__source">{% if current_doc_name %}{{ current_doc_name }} · {% endif %}{{ current_kp_title }}</span>
+            {% endif %}
+          </div>
+
+          <div class="question-stem">{{ question.stem|render_stem }}</div>
+
+          <div class="option-list">
+          {% for option in question.options %}
+            <label class="option">
+              <input type="radio" name="selected_option" value="{{ option.id }}" required>
+              <span class="option-id">{{ option.id }}</span>
+              <span>{{ option.text }}</span>
+            </label>
+          {% endfor %}
+          </div>
+
+          <button type="submit">提交答案 →</button>
+
+          {% if rail.prev_todo_url or rail.next_todo_url %}
+          <div class="practice-nav">
+            {% if rail.prev_todo_url %}
+              <a id="prev-todo-link" class="button button--quiet button--sm" href="{{ rail.prev_todo_url }}">← 上一道待做题</a>
+            {% else %}
+              <span></span>
+            {% endif %}
+            <span class="kbd-hint">快捷键：<span class="kbd">1-4</span> 选选项 · <span class="kbd">←</span>/<span class="kbd">→</span> 切题</span>
+            {% if rail.next_todo_url %}
+              <a id="next-todo-link" class="button button--secondary button--sm" href="{{ rail.next_todo_url }}">跳过，做下一题 →</a>
+            {% endif %}
+          </div>
+          {% endif %}
+        </form>
+        <script>
+          (() => {
+            const form = document.currentScript.previousElementSibling;
+            const start = performance.now();
+            form.addEventListener('submit', () => {
+              form.elements.latency_s.value = Math.max(0, (performance.now() - start) / 1000).toFixed(2);
+            });
+          })();
+        </script>
+        <div id="answer-result" aria-live="polite"></div>
+      {% elif completed %}
+        <div class="surface empty-state">
+          <h2>本轮练习已完成</h2>
+          <p>当前已开放的普通题已练完，你可以从右侧回顾已做题目、处理待做变式，或直接生成学习复盘。</p>
+          <div class="action-row action-row--center">
+            {% if rail.next_todo_url %}
+              <a class="button" href="{{ rail.next_todo_url }}">去做待做变式 →</a>
+            {% endif %}
+            <a class="button button--secondary" href="{% url 'student_history' classroom.class_id %}">查看已做记录</a>
+            <a class="button button--secondary" href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a>
+            <a class="button button--quiet" href="{% url 'student_review' classroom.class_id %}">生成复盘</a>
+          </div>
+        </div>
+      {% else %}
+        <div class="surface empty-state">
+          <h2>暂无可练习的题目</h2>
+          <p>请等待教师上传课件并开放题目。</p>
+        </div>
+      {% endif %}
     </div>
-    <button type="submit">提交答案 →</button>
-  </form>
-  <script>
-    (() => {
-      const form = document.currentScript.previousElementSibling;
-      const start = performance.now();
-      form.addEventListener('submit', () => {
-        form.elements.latency_s.value = Math.max(0, (performance.now() - start) / 1000).toFixed(2);
-      });
-    })();
-  </script>
-  <div id="answer-result" aria-live="polite"></div>
-  {% elif completed %}
-    <div class="empty-state"><h2>本轮练习已完成</h2><p>当前已开放的普通题已练完，可以继续处理错题或生成复盘。</p>
-    <div class="action-row action-row--center"><a class="button" href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a>
-       <a class="button button--secondary" href="{% url 'student_review' classroom.class_id %}">生成复盘</a></div></div>
-  {% else %}<div class="empty-state"><h2>暂无可练习的题目</h2><p>请等待教师开放课件题目。</p></div>{% endif %}
+
+    <!-- 右侧 sticky 6 列答题卡矩阵 -->
+    <aside id="question-rail" class="nav-panel" aria-label="应做题目清单">
+      <div class="nav-panel__head">
+        <h2>应做题目清单</h2>
+        <button type="button" class="button button--quiet button--sm rail-mobile-toggle" onclick="document.getElementById('question-rail').classList.toggle('is-collapsed')">展开/收起</button>
+      </div>
+      <div class="nav-panel__body">
+        <div class="rail-progress-wrap">
+          <div class="rail-stats">
+            <span>已完成 <strong>{{ rail.done_count_all }}</strong> / {{ rail.base_total }}</span>
+            <span>待做 <strong>{{ rail.todo_count }}</strong></span>
+          </div>
+          <div class="rail-bar"><div class="rail-bar__fill" style="width: {{ rail.done_pct }}%"></div></div>
+        </div>
+
+        <div class="matrix-legend" aria-hidden="true">
+          <span class="legend-item"><span class="legend-swatch"></span>未做</span>
+          <span class="legend-item"><span class="legend-swatch legend-swatch--current"></span>当前</span>
+          <span class="legend-item"><span class="legend-swatch legend-swatch--correct"></span>答对</span>
+          <span class="legend-item"><span class="legend-swatch legend-swatch--wrong"></span>答错</span>
+        </div>
+
+        {% if rail.rail_docs|length > 1 %}
+        <select id="rail-doc-filter" class="rail-doc-select" aria-label="按课件筛选题目">
+          <option value="">全部课件（{{ rail.total_count }} 题）</option>
+          {% for d in rail.rail_docs %}
+            <option value="{{ d.doc_id }}" {% if active_doc_filter == d.doc_id %}selected{% endif %}>{{ d.doc_name }}（{{ d.count }}）</option>
+          {% endfor %}
+        </select>
+        {% endif %}
+
+        {% if rail.variant_items %}
+        <div class="variant-strip" aria-label="待做错题变式">
+          {% for item in rail.variant_items %}
+            <a class="variant-pill {% if item.is_current %}variant-pill--current{% endif %}"
+               data-doc="{{ item.doc_id }}"
+               data-state="todo"
+               data-variant="1"
+               href="{{ item.url }}"
+               title="{{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}">
+              ★ {{ item.number }}
+            </a>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if rail.items %}
+        <div class="rail-controls">
+          <div class="rail-filters" role="group" aria-label="状态筛选">
+            <button type="button" class="rail-filter rail-filter--active" data-rail-filter="all">全部</button>
+            <button type="button" class="rail-filter" data-rail-filter="todo">未做</button>
+            <button type="button" class="rail-filter" data-rail-filter="done">已做</button>
+            {% if rail.variant_items %}
+              <button type="button" class="rail-filter" data-rail-filter="variant">变式</button>
+            {% endif %}
+          </div>
+          <div class="segmented" role="group" aria-label="题单视图">
+            <button type="button" class="segmented__btn segmented__btn--active" style="padding:2px 8px;font-size:.73rem" data-view-toggle="grid">矩阵</button>
+            <button type="button" class="segmented__btn" style="padding:2px 8px;font-size:.73rem" data-view-toggle="list">清单</button>
+          </div>
+        </div>
+
+        <ul class="q-grid" id="rail-grid">
+          {% for item in rail.base_items %}
+            <li data-state="{{ item.state }}" data-variant="0" data-doc="{{ item.doc_id }}">
+              <a class="q-tile q-tile--{{ item.state }} {% if item.is_current %}q-tile--current{% endif %}"
+                 href="{{ item.url }}"
+                 title="{{ item.number }} · {{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}"
+                 {% if item.is_current %}aria-current="page"{% endif %}>{{ item.number }}</a>
+            </li>
+          {% endfor %}
+        </ul>
+
+        <ul class="rail-list is-hidden" id="rail-list">
+          {% for item in rail.base_items %}
+            <li data-state="{{ item.state }}" data-variant="0" data-doc="{{ item.doc_id }}">
+              <a class="rail-item rail-item--{{ item.state }} {% if item.is_current %}rail-item--current{% endif %}"
+                 href="{{ item.url }}"
+                 {% if item.is_current %}aria-current="page"{% endif %}>
+                <span class="rail-dot" aria-hidden="true">{% if item.state == 'correct' %}✓{% elif item.state == 'wrong' %}✗{% else %}{{ item.number }}{% endif %}</span>
+                <span class="rail-item__body">
+                  <span class="rail-item__title">{{ item.number }} · {{ item.kp_title }}</span>
+                  <span class="rail-item__meta">{% if item.state == 'correct' %}已答对{% elif item.state == 'wrong' %}已答错{% else %}未做{% endif %}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}</span>
+                </span>
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+          <p class="small muted">当前班级还没有开放的题目。</p>
+        {% endif %}
+      </div>
+    </aside>
+  </div>
 </section>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  let activeStateFilter = 'all';
+  let activeDocFilter = '';
+
+  function applyRailFilters() {
+    document.querySelectorAll('#rail-grid > li, #rail-list > li').forEach((li) => {
+      const state = li.dataset.state;
+      const doc = li.dataset.doc || '';
+      const isVar = li.dataset.variant === '1';
+      let matchState = true;
+      if (activeStateFilter === 'todo') matchState = state === 'todo';
+      else if (activeStateFilter === 'done') matchState = state === 'correct' || state === 'wrong';
+      else if (activeStateFilter === 'variant') matchState = isVar;
+      const matchDoc = !activeDocFilter || doc === activeDocFilter;
+      li.style.display = (matchState && matchDoc) ? '' : 'none';
+    });
+    document.querySelectorAll('.variant-strip > a').forEach((el) => {
+      const doc = el.dataset.doc || '';
+      const matchState = activeStateFilter === 'all' || activeStateFilter === 'todo' || activeStateFilter === 'variant';
+      const matchDoc = !activeDocFilter || doc === activeDocFilter;
+      el.style.display = (matchState && matchDoc) ? '' : 'none';
+    });
+  }
+
+  document.querySelectorAll('[data-rail-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeStateFilter = btn.dataset.railFilter;
+      document.querySelectorAll('[data-rail-filter]').forEach((b) => b.classList.remove('rail-filter--active'));
+      btn.classList.add('rail-filter--active');
+      applyRailFilters();
+    });
+  });
+
+  const docSelect = document.getElementById('rail-doc-filter');
+  if (docSelect) {
+    activeDocFilter = docSelect.value;
+    if (activeDocFilter) applyRailFilters();
+    docSelect.addEventListener('change', () => {
+      activeDocFilter = docSelect.value;
+      applyRailFilters();
+    });
+  }
+
+  document.querySelectorAll('[data-view-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.viewToggle;
+      document.querySelectorAll('[data-view-toggle]').forEach((b) => {
+        b.classList.toggle('segmented__btn--active', b === btn);
+      });
+      const grid = document.getElementById('rail-grid');
+      const list = document.getElementById('rail-list');
+      if (grid && list) {
+        grid.classList.toggle('is-hidden', mode !== 'grid');
+        list.classList.toggle('is-hidden', mode !== 'list');
+      }
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey) return;
+    const keyMap = { '1': 'A', '2': 'B', '3': 'C', '4': 'D', 'a': 'A', 'b': 'B', 'c': 'C', 'd': 'D' };
+    const opt = keyMap[e.key.toLowerCase()];
+    if (opt) {
+      const radio = document.querySelector(`#practice-form input[name="selected_option"][value="${opt}"]`);
+      if (radio) {
+        radio.checked = true;
+        radio.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      const prev = document.getElementById('prev-todo-link');
+      if (prev) window.location.href = prev.href;
+    } else if (e.key === 'ArrowRight') {
+      const next = document.getElementById('next-todo-link');
+      if (next) window.location.href = next.href;
+    }
+  });
+</script>
 {% endblock %}
