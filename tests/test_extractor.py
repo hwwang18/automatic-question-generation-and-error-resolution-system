@@ -150,7 +150,7 @@ def test_extract_retry_dedup_and_confidence_upgrade() -> None:
     assert overfit.confidence == 1.0  # 从 fuzzy(0.6) 升级为 exact(1.0)
     assert overfit.status == "active"
     assert overfit.primary_anchor.page == 9
-    assert overfit.also_on_pages == [5]
+    assert overfit.also_on_pages == []  # fuzzy 页仅保留在诊断来源
 
 
 def test_extract_retry_recovers_missed_quote_and_handles_section_error() -> None:

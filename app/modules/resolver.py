@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import re
+import logging
+from app.db.blocks import block_store
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -38,13 +39,18 @@ class VariantScheduler:
         return next((axis for axis in (*matched, *AXIS_ORDER) if axis not in seen_axes), None)
 
     def generate(self, *, kp, blocks, original_question, selected_option,
-                 seen_stems, seen_axes, author, llm, locator):
+                 seen_stems, seen_axes, author, llm, locator, run_id=None):
         axis = self.choose_axis(selected_option=selected_option,
                                 question=original_question, seen_axes=seen_axes)
         if axis is None:
             return None
         return author.generate_variant(kp, blocks, original_question, axis,
-                                       seen_stems, llm=llm, locator=locator)
+                                       seen_stems, llm=llm, locator=locator,
+                                       **({"run_id": run_id} if run_id else {}))
+
+
+class ReviewConflict(Exception):
+    """同一批作答已由另一个请求复盘。"""
 
 
 class DefaultReviewAndReportService:
@@ -72,9 +78,10 @@ class DefaultReviewAndReportService:
         rounds = self._plan_rounds(ranked, policy)
         plan = ReviewPlan(plan_id=new_id(), student_id=student_id, class_id=class_id,
                           rounds=rounds, estimate_min=sum(r.count for r in rounds) * 2)
+        report_id = new_id()
         narrative = self._narrative(summary, ranked,
-                                    self._verified_mistakes(attempts, kps), llm)
-        report = ReviewReport(report_id=new_id(), student_id=student_id,
+                                    self._verified_mistakes(session_attempts, kps), llm, report_id)
+        report = ReviewReport(report_id=report_id, student_id=student_id,
             course_id=classroom.course_id, class_id=class_id,
             generated_at=datetime.now(timezone.utc), summary=summary,
             weak_kps=ranked, narrative_md=narrative)
@@ -84,12 +91,15 @@ class DefaultReviewAndReportService:
                 generated_at=report.generated_at, summary=summary, weak_kps=ranked,
                 narrative_md=narrative)
             db.ReviewPlan.objects.create(plan_id=plan.plan_id, student_id=student_id,
+                report_id=report.report_id,
                 classroom_id=class_id, rounds=[r.model_dump() for r in rounds],
                 estimate_min=plan.estimate_min)
             if session_attempts:
-                db.Attempt.objects.filter(
-                    pk__in=[a.pk for a in session_attempts]
+                linked = db.Attempt.objects.filter(
+                    reviewed_in__isnull=True, pk__in=[a.pk for a in session_attempts]
                 ).update(reviewed_in_id=report.report_id)
+                if linked != len(session_attempts):
+                    raise ReviewConflict
         return report, plan
 
     @staticmethod
@@ -122,8 +132,7 @@ class DefaultReviewAndReportService:
             evidence = question.evidence or {}
             if evidence.get("match") not in ("exact", "normalized"):
                 continue
-            blocks = [block.to_schema() for block in db.DocumentBlock.objects.filter(
-                document_id=evidence.get("document_id"), page=evidence.get("page"))]
+            blocks = block_store.load_source_blocks(evidence.get("document_id"), [evidence.get("page")])
             quote = evidence.get("quote", "")
             anchor = locator.locate_quote(quote, blocks) if quote and blocks else None
             if not anchor or not anchor.is_student_ready:
@@ -137,28 +146,36 @@ class DefaultReviewAndReportService:
         return result[:5]
 
     @staticmethod
-    def _narrative(summary: dict, ranked: list[dict], mistakes: list[dict], llm) -> str:
+    def _narrative(summary: dict, ranked: list[dict], mistakes: list[dict], llm, report_id: str) -> str:
         # 模型只能补一句不含数字/引文的鼓励语；所有事实由下面的代码排版。
-        intro = "按优先级逐项练习，做对合格变式后再回访。"
+        suggestions = ["按优先级逐项练习，做对合格变式后再回访。",
+                       "先对照课件核对错因，再尝试新的情境。",
+                       "复习时先回忆关键条件，再用原文检查理解。"]
+        intro = suggestions[0]
         try:
-            raw = llm.generate_json(module="A4", prompt_version="A4_v1",
-                system_prompt="只输出 JSON {\"intro\":\"一句简短学习建议\"}，不得写数字、页码、引文或额外事实。",
-                user_prompt="请给出一句中性的学习建议，不评价学生本人。")
-            candidate = str(raw.get("intro", "")).strip()
-            if candidate and len(candidate) <= 80 and not re.search(r"\d|[零一二三四五六七八九十]|[《》“”]", candidate):
-                intro = candidate
+            raw = llm.generate_json(module="A4", prompt_version="A4_v2", run_id=f"review_{report_id}",
+                system_prompt="只返回 JSON 对象，index 为建议序号，从 0 开始。",
+                user_prompt=f"从这些建议中选择一句中性的复习提示：{suggestions}")
+            index = raw.get("index")
+            if type(index) is int and 0 <= index < len(suggestions):
+                intro = suggestions[index]
         except (RuntimeError, ValueError, TypeError):
-            pass
-        weak = "\n".join(f"- {r['title']}（{r['kp_id']}）：优先级 {r['weakness']:g}，错误 {r['total']} 次。"
-                         for r in ranked[:5]) or "- 本次没有薄弱知识点。"
+            logging.getLogger(__name__).warning("复盘建议生成失败，使用固定建议")
+        weak = "\n".join(
+            f"- {r['title']}（{r['kp_id'][:12] + '…' if len(str(r['kp_id'])) > 18 else r['kp_id']}）："
+            f"优先级 {r['weakness']:g}，错误 {r['total']} 次。"
+            for r in ranked[:5]
+        ) or "- 本次没有薄弱知识点。"
         resolved = "、".join(r["title"] for r in ranked if r.get("state") == "RESOLVED") or "暂无"
         reasons = "\n".join(
             f"- {m['title']}：{m['reason']}（第 {m['page']} 页，原文：\"{m['quote']}\"）"
             for m in mistakes) or "- 暂无可核实的错因引文。"
+        if not summary["wrong"]:
+            reasons = "本轮无错题。" if summary["attempts"] else "本轮暂无新作答。"
         return (f"## 本次复盘\n\n### 1. 概览\n作答 {summary['attempts']} 次，答错 {summary['wrong']} 次；"
             f"已消解 {summary['RESOLVED']} 项，待消解 {summary['PENDING'] + summary['BLOCKED']} 项，"
-            f"顽固 {summary['STUBBORN']} 项。\n\n### 2. 薄弱知识点\n{weak}\n\n"
-            f"### 3. 错因归纳\n{reasons}\n\n### 4. 当前已消解\n{resolved}\n\n"
+            f"顽固 {summary['STUBBORN']} 项。\n\n### 2. 历史薄弱知识点\n{weak}\n\n"
+            f"### 3. 本轮错因归纳\n{reasons}\n\n### 4. 当前已消解\n{resolved}\n\n"
             f"### 5. 下轮建议\n{intro}")
 
     def build_class_report(self, *, class_id: str, policy: PolicyConfig | None = None) -> ClassReport:
@@ -171,7 +188,7 @@ class DefaultReviewAndReportService:
                         .select_related("question__kp"))
         ranked = class_weakness(items,
             [SimpleNamespace(kp_id=a.question.kp_id, student_id=a.student_id,
-                             answer=a.answer, is_correct=a.is_correct,
+                             q_id=a.question_id, answer=a.answer, is_correct=a.is_correct,
                              created_at=a.created_at) for a in attempts],
             kps, students, policy)
         report = ClassReport(class_report_id=new_id(), class_id=class_id,
@@ -185,10 +202,6 @@ class DefaultReviewAndReportService:
                                                                     status="rejected").count(),
                           "blocked": db.WrongItem.objects.filter(classroom_id=class_id,
                                                                   state="BLOCKED").count()})
-        db.ClassReport.objects.create(class_report_id=report.class_report_id,
-            classroom_id=class_id, course_id=report.course_id,
-            generated_at=report.generated_at, students=students,
-            kp_weakness=ranked, item_quality=report.item_quality)
         return report
 
 

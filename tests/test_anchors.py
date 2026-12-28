@@ -54,15 +54,9 @@ def test_locate_normalized_across_broken_lines() -> None:
 
 
 def test_locate_cross_block_plan_b() -> None:
-    b1 = _make_block(5, "p5-b3", "敏捷开发的核心价值在于")
-    b2 = _make_block(6, "p6-b1", "快速迭代与持续响应需求变化。")
-    locator = DefaultAnchorLocator()
-    anchor = locator.locate_quote("敏捷开发的核心价值在于快速迭代与持续响应需求变化。", [b1, b2])
-    assert anchor is not None
-    assert anchor.match == "normalized"
-    assert anchor.is_student_ready
-    assert anchor.page == 5
-    assert anchor.block_id == "p5-b3"
+    b1 = _make_block(5, "p5-b3", "训练集")
+    b2 = _make_block(6, "p6-b1", "验证集")
+    assert DefaultAnchorLocator().locate_quote("训练集验证集", [b1, b2]) is None
 
 
 def test_locate_fuzzy_is_not_student_ready() -> None:

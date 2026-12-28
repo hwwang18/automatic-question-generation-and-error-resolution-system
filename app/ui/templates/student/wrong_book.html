@@ -10,9 +10,9 @@
 {% for item in items %}
   <article class="state-row"><div><h2>{{ item.kp.title }} <span class="badge badge--{{ item.state|lower }}">{{ item.state }}</span></h2>
     <p class="small">第 {{ item.cycle_no }} 轮 · 本轮变式 {{ item.variant_count }}/{{ item.max_variants }}</p></div>
-    {% if item.state != 'RESOLVED' %}
-      <div class="action-row"><a class="button button--secondary" href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">继续练习 →</a></div>
-    {% endif %}
+    <div class="action-row"><a class="button button--secondary" href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">
+      {% if item.state == "RESOLVED" %}回访练习{% elif item.state == "STUBBORN" %}再次测验{% else %}继续练习{% endif %} →
+    </a></div>
   </article>
 {% empty %}<div class="empty-state"><h2>暂无错题记录</h2><p>完成练习后，这里会显示需要回顾的知识点。</p></div>{% endfor %}
 </div></section>

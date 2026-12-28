@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import importlib
 
 from django.urls import include, path
 
@@ -25,16 +24,7 @@ urlpatterns = [
 ]
 
 
-def _mount(prefix: str, module_path: str) -> list:
-    """模块已定义 ``urlpatterns`` 时挂载；尚未实现时跳过。"""
-    try:
-        module = importlib.import_module(module_path)
-    except ImportError:  # pragma: no cover - 成员尚未提交时
-        return []
-    if getattr(module, "urlpatterns", None):
-        return [path(prefix, include(module_path))]
-    return []
-
-
-urlpatterns += _mount("teacher/", "app.ui.teacher")
-urlpatterns += _mount("student/", "app.ui.student")
+urlpatterns += [
+    path("teacher/", include("app.ui.teacher")),
+    path("student/", include("app.ui.student")),
+]

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load md_render %}
 {% block title %}复盘 - {{ classroom.name }}{% endblock %}
 {% block content %}
 <section class="page">
@@ -8,17 +9,21 @@
 <form method="post" action="{% url 'student_generate_review' classroom.class_id %}">
   {% csrf_token %}<button type="submit">生成最新复盘 →</button>
 </form></div>
+<p>本轮已完成 {{ done }}/{{ limit }} 题。{% if done >= limit %}请生成复盘后开始下一轮。{% endif %}</p>
 {% if report %}
   <div class="metric-grid">
     <div class="metric-card"><span class="metric-card__value">{{ report.summary.attempts|default:0 }}</span><span class="metric-card__label">本次作答</span></div>
     <div class="metric-card"><span class="metric-card__value">{{ report.summary.wrong|default:0 }}</span><span class="metric-card__label">本次答错</span></div>
     <div class="metric-card"><span class="metric-card__value">{{ report.summary.RESOLVED|default:0 }}</span><span class="metric-card__label">已消解知识点</span></div>
   </div>
-  <h2 class="section-title">复盘内容</h2><div class="report-text">{{ report.narrative_md }}</div>
+  <h2 class="section-title">复盘内容</h2><div class="report-text md-body">{{ report.narrative_md|render_markdown }}</div>
 {% else %}<div class="empty-state"><h2>还没有复盘报告</h2><p>完成练习后，点击“生成最新复盘”查看学习建议。</p></div>{% endif %}
 {% if plan %}<h2 class="section-title">三轮复习计划</h2><ol class="plan-list">
   {% for round in plan.rounds %}
-    <li><span><strong>{{ round.goal }}</strong><br><span class="small muted">{{ round.count }} 题</span></span></li>
+    <li><span><strong>{{ round.goal }}</strong><br><span class="small muted">{{ round.count }} 题</span></span>
+      {% if round.count %}{% for wid in round.wrong_ids %}
+        <a href="{% url 'student_continue_wrong' classroom.class_id wid %}">练习知识点 {{ forloop.counter }} →</a>
+      {% endfor %}{% endif %}</li>
   {% endfor %}</ol>
   <p class="small">预计 {{ plan.estimate_min }} 分钟。</p>
 {% endif %}

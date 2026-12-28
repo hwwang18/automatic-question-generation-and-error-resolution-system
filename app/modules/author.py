@@ -1,11 +1,11 @@
 """A2 出题与变式生成（成员乙，实现 ``QuestionAuthor``）。
 
 设计要点：
-- **只喂原文**：Prompt 中放 KP 的 sources 对应原文块，不放 summary 之外的推断内容；
+- **只喂原文**：Prompt 中放 KP 的 sources 对应原文块，不使用 summary 作为事实输入；
 - **模型只出 quote**：``start/end`` 一律由甲的 ``AnchorLocator`` 计算，本模块不信任模型偏移；
 - **有上限的重试**：出题/变式都是「首次 + 重试 2 次」，仍不过则标 ``needs_review``
   （出题）或返回 ``None``（变式，由丙的 A4 迁入 ``BLOCKED``）；
-- **可追溯**：每次校验结果写 Trace，Prompt 版本固定为 ``A2_v1`` / ``A2V_v1``。
+- **可追溯**：每次校验结果写 Trace，Prompt 版本固定为 ``A2_v2`` / ``A2V_v2``。
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ from app.core.schemas import (
 from app.core.trace import NullTraceLogger, utcnow
 from app.core.validator import DeterministicQuestionValidator
 
-A2_PROMPT_VERSION = "A2_v1"
-A2_VARIANT_PROMPT_VERSION = "A2V_v1"
+A2_PROMPT_VERSION = "A2_v2"
+A2_VARIANT_PROMPT_VERSION = "A2V_v2"
 
 MAX_ROUNDS = 3  # 首次 + 重试 2 次
 MAX_SOURCE_CHARS = 12000
@@ -54,16 +54,30 @@ _A2_VARIANT_SYSTEM_PROMPT = (
 )
 
 
-def _source_text(blocks: list[ParsedBlock]) -> str:
+def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None) -> str:
     lines: list[str] = []
-    total = 0
+    remaining = MAX_SOURCE_CHARS
     for block in blocks:
-        header = f"[第{block.page}页/{block.block_id}]"
-        line = f"{header} {block.raw_text.strip()}"
-        if total + len(line) > MAX_SOURCE_CHARS:
+        header = f"[第{block.page}页/{block.block_id}] "
+        if remaining <= len(header):
             break
-        lines.append(line)
-        total += len(line)
+        raw = block.raw_text
+        limit = remaining - len(header)
+        if kp and len(raw) > limit:
+            anchor = next((a for a in kp.sources if a.match in ("exact", "normalized")
+                           and (a.document_id, a.page, a.block_id) == (block.document_id, block.page, block.block_id)), None)
+            if anchor:
+                pos = raw.find(anchor.quote)
+                if pos < 0 and block.index_map and anchor.start < len(block.index_map):
+                    pos = block.index_map[anchor.start]
+                pos = max(0, pos)
+                start = max(0, min(pos - limit // 2, len(raw) - limit))
+                raw = raw[start:start + limit]
+        text = raw.strip()[:limit]
+        if text:
+            line = header + text
+            lines.append(line)
+            remaining -= len(line) + 1
     return "\n".join(lines)
 
 
@@ -95,7 +109,7 @@ class DefaultQuestionAuthor:
         run_id: Optional[str] = None,
     ) -> list[Question]:
         blocks = _relevant_blocks(kp, source_blocks)
-        if not blocks or n <= 0:
+        if not blocks or not _source_text(blocks, kp) or n <= 0:
             return []
 
         run_id = run_id or self.trace.new_run_id("A2")
@@ -138,6 +152,8 @@ class DefaultQuestionAuthor:
                     q_id=self._next_qid(kp.kp_id, index),
                 )
                 if question is None:
+                    self._trace_validation(run_id, module="A2", q=None, passed=False,
+                                           detail="Q3/结构/引文定位失败", prompt_version=A2_PROMPT_VERSION)
                     continue
                 result = self.validator.validate_question(
                     question,
@@ -189,7 +205,7 @@ class DefaultQuestionAuthor:
         run_id: Optional[str] = None,
     ) -> Optional[Question]:
         blocks = _relevant_blocks(kp, source_blocks)
-        if not blocks or target_axis not in AXIS_DESCRIPTIONS:
+        if not blocks or not _source_text(blocks, kp) or target_axis not in AXIS_DESCRIPTIONS:
             return None
 
         run_id = run_id or self.trace.new_run_id("A2V")
@@ -224,7 +240,7 @@ class DefaultQuestionAuthor:
                 kp,
                 blocks,
                 locator,
-                q_id=f"{original_question.q_id}-v{self.id_factory()[:6]}",
+                q_id=f"{original_question.q_id[:50]}-v{self.id_factory()[:12]}",
                 variant_of=original_question.q_id,
                 axis=target_axis,
             )
@@ -267,10 +283,9 @@ class DefaultQuestionAuthor:
     ) -> str:
         return (
             f"目标知识点：{kp.title}\n"
-            f"定义：{kp.summary}\n"
             f"难度：{kp.difficulty}\n\n"
             "只能使用下面的原文，不得引入外部知识：\n"
-            f'"""\n{_source_text(blocks)}\n"""\n\n'
+            f'"""\n{_source_text(blocks, kp)}\n"""\n\n'
             f"生成 {n} 道四选一单选题，要求：\n"
             "1. 4 个互不重复的选项，1 个正确、3 个干扰；每个干扰项写 why_wrong（学生为什么会这样想）。\n"
             "2. 必须给出 evidence_quote，逐字出现在上面原文中；只输出 quote，不要输出 start/end。\n"
@@ -301,14 +316,14 @@ class DefaultQuestionAuthor:
             "evidence_quote": original.evidence.quote,
         }
         return (
-            f"目标知识点：{kp.title}\n定义：{kp.summary}\n\n"
+            f"目标知识点：{kp.title}\n\n"
             f"原题：{json.dumps(original_payload, ensure_ascii=False)}\n\n"
-            f"只能使用下面的原文：\n\"\"\"\n{_source_text(blocks)}\n\"\"\"\n\n"
+            f"只能使用下面的原文：\n\"\"\"\n{_source_text(blocks, kp)}\n\"\"\"\n\n"
             f"变式轴：{axis}（{AXIS_DESCRIPTIONS[axis]}）。\n"
             "要求：\n"
-            "1. 必须考同一个知识点，使用同一条 evidence 或同页原文；概念不能改变。\n"
+            "1. 必须考同一个知识点，使用同一条 evidence 或同一可信出处块原文；概念不能改变。\n"
             "2. 只改变式轴对应的表面特征，不得与已出变式重复。\n"
-            f"3. 不得与以下题干重复：{json.dumps(seen_stems, ensure_ascii=False)}\n"
+            f"3. 不得与以下题干重复：{json.dumps(seen_stems[-20:], ensure_ascii=False)}\n"
             "4. 仍是四选一单选题，3 个干扰项写 why_wrong，禁止「以上都对/都不对」。\n"
             '输出 JSON：{"question":{"stem":"...","options":[...],"answer":"A",'
             '"evidence_quote":"...","difficulty":0.5},"variant_of":"'
@@ -344,7 +359,10 @@ class DefaultQuestionAuthor:
         if options is None:
             return None
 
-        answer = str(raw.get("answer") or "").strip().upper()[:1]
+        raw_answer = raw.get("answer")
+        if not isinstance(raw_answer, str) or raw_answer.strip().upper() not in {"A", "B", "C", "D"}:
+            return None
+        answer = raw_answer.strip().upper()
         quote = self._extract_quote(raw)
         if not quote:
             return None
@@ -445,9 +463,14 @@ class DefaultQuestionAuthor:
 def _relevant_blocks(
     kp: KnowledgePoint, source_blocks: list[ParsedBlock]
 ) -> list[ParsedBlock]:
-    """按 KP 的 sources 过滤原文块（同课件 + 同页）。"""
-    pages = {(anchor.document_id, anchor.page) for anchor in kp.sources}
-    selected = [
-        block for block in source_blocks if (block.document_id, block.page) in pages
-    ]
+    """仅使用可信来源对应的块，并将长块按锚点附近分窗。"""
+    selected = []
+    for anchor in kp.sources:
+        if anchor.match not in ("exact", "normalized"):
+            continue
+        for block in source_blocks:
+            if (block.document_id, block.page, block.block_id) != (anchor.document_id, anchor.page, anchor.block_id):
+                continue
+            if block not in selected:
+                selected.append(block)
     return selected

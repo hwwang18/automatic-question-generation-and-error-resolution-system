@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+import time
 
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.db.models import F
@@ -12,11 +13,11 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from app.auth.permissions import auth_service, current_account, student_required
 from app.core.fsm import InvalidTransition
-from app.core.llm import build_llm_client
-from app.core.orchestrator import submission_orchestrator
-from app.core.schemas import StudentQuestionView
+from app.core.llm import LLMError, MockLLM, build_llm_client
+from app.core.orchestrator import submission_orchestrator, open_assignments, session_count
+from app.core.schemas import StudentQuestionView, PolicyConfig
 from app.db import models as db
-from app.modules.resolver import review_service
+from app.modules.resolver import review_service, ReviewConflict
 
 
 @student_required
@@ -32,6 +33,8 @@ def dashboard(request):
 def practice(request, class_id):
     account = current_account(request)
     classroom = auth_service.get_authorized_class(account, class_id)
+    if session_count(account.user_id, class_id) >= PolicyConfig().session_max_questions:
+        return redirect("student_review", class_id=class_id)
     question = db.Question.objects.filter(kp__classroom_id=class_id,
         status="active", variant_of__isnull=True).exclude(
             attempts__student_id=account.user_id).order_by("q_id").first()
@@ -55,10 +58,12 @@ def question(request, class_id, q_id):
     if full.variant_of:
         assignment = db.VariantAssignment.objects.filter(question_id=q_id,
             wrong__student_id=account.user_id, wrong__classroom_id=class_id,
-            cycle_no=F("wrong__cycle_no"), consumed=False).first()
+            cycle_no=F("wrong__cycle_no"), revoked=False, consumed=False).first()
         if assignment is None:
             raise Http404("变式不存在或无权访问")
         assignment_id = assignment.pk
+    if session_count(account.user_id, class_id) >= PolicyConfig().session_max_questions:
+        return redirect("student_review", class_id=class_id)
     safe = StudentQuestionView.from_question(full, assignment_id)
     return render(request, "student/practice.html", {
         "classroom": classroom, "question": safe,
@@ -104,9 +109,11 @@ def followup(request, class_id, attempt_id):
         raise Http404("作答不存在或无权访问")
     if request.method == "GET":
         return render(request, "student/followup_start.html",
-                      {"class_id": class_id, "attempt_id": attempt_id})
+                      {"class_id": class_id, "attempt_id": attempt_id,
+             "revisit": request.GET.get("revisit") == "1"})
     response = submission_orchestrator.complete_followup(
-        attempt_id=attempt_id, student_id=account.user_id, class_id=class_id)
+        attempt_id=attempt_id, student_id=account.user_id, class_id=class_id,
+        revisit=request.POST.get("revisit") == "1")
     template = ("student/partials/followup.html" if request.headers.get("HX-Request") == "true"
                 else "student/followup.html")
     return render(request, template, {"result": response, "class_id": class_id})
@@ -132,15 +139,18 @@ def continue_wrong(request, class_id, wrong_id):
                                         classroom_id=class_id).first()
     if item is None:
         raise Http404("错题不存在或无权访问")
-    available = db.VariantAssignment.objects.filter(wrong=item,
-        cycle_no=item.cycle_no, consumed=False, question__status="active").first()
+    available = open_assignments(item).first()
     if available:
         return redirect("student_question", class_id=class_id, q_id=available.question_id)
-    source = db.WrongItemSource.objects.filter(wrong=item).order_by("-created_at").first()
+    source = db.WrongItemSource.objects.filter(wrong=item,
+        cycle_no=item.cycle_no).order_by("-created_at", "-pk").first()
     if source is None:
         raise Http404("暂无可继续的作答")
-    return redirect("student_followup", class_id=class_id,
-                    attempt_id=source.attempt_id)
+    response = redirect("student_followup", class_id=class_id,
+                        attempt_id=source.attempt_id)
+    if item.state == "RESOLVED":
+        response["Location"] += "?revisit=1"
+    return response
 
 
 @student_required
@@ -150,10 +160,14 @@ def review(request, class_id):
     classroom = auth_service.get_authorized_class(account, class_id)
     report = db.ReviewReport.objects.filter(student_id=account.user_id,
         classroom_id=class_id).first()
-    plan = db.ReviewPlan.objects.filter(student_id=account.user_id,
-        classroom_id=class_id).first()
+    plan = getattr(report, "plan", None)
+    if report and not plan:  # 迁移前的历史计划没有 report 外键
+        plan = db.ReviewPlan.objects.filter(student_id=account.user_id,
+            classroom_id=class_id, report__isnull=True).first()
+    done = session_count(account.user_id, class_id)
     return render(request, "student/review.html", {
-        "classroom": classroom, "report": report, "plan": plan,
+        "classroom": classroom, "report": report, "plan": plan, "done": done,
+        "limit": PolicyConfig().session_max_questions,
     })
 
 
@@ -162,8 +176,20 @@ def review(request, class_id):
 def generate_review(request, class_id):
     account = current_account(request)
     auth_service.get_authorized_class(account, class_id)
-    review_service.build_student_review(student_id=account.user_id,
-        class_id=class_id, llm=build_llm_client())
+    try:
+        llm = build_llm_client()
+    except LLMError:
+        llm = MockLLM()
+    if hasattr(llm, "deadline"):
+        llm.deadline = time.monotonic() + 30
+    try:
+        review_service.build_student_review(student_id=account.user_id,
+            class_id=class_id, llm=llm)
+    except ReviewConflict:
+        pass  # 并发请求已经生成这批作答的报告，直接展示已提交结果。
+    finally:
+        if hasattr(llm, "close"):
+            llm.close()
     return redirect("student_review", class_id=class_id)
 
 

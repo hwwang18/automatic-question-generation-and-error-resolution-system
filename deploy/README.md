@@ -1,40 +1,31 @@
-# Ubuntu 24.04 部署手册（成员甲负责）
+# Ubuntu 24.04 部署手册
 
-首版在双系统电脑的 **Ubuntu 24.04 LTS（x86_64）** 上运行，采用三进程拓扑：
-- **HTTPS 入口**：`Caddy`（443 端口，反代 `127.0.0.1:8000`）
-- **Web 应用**：`Gunicorn + Django 5.2`（`deploy/gunicorn.service`）
-- **后台建库**：独立 Worker 进程（`deploy/courseware-worker.service`）
+服务目录为 `/srv/courseware/repo`，虚拟环境为 `/srv/courseware/venv`。Gunicorn 仅监听 `127.0.0.1:8000`，Caddy 是唯一可信代理；不要让其他机器或不可信的本地用户直接访问该端口。Django 在生产环境信任该代理设置的 `X-Forwarded-Proto`，Caddy 会覆盖客户端的该头。私有课件与日志放在 `/srv/courseware/data`，不可由 Caddy 静态暴露。只启动一个 courseware-worker 实例。
 
-## 目录规划
-- `/srv/courseware/repo`：Git 仓库代码
-- `/srv/courseware/venv`：Python 3.12 虚拟环境
-- `/srv/courseware/data/db.sqlite3`：SQLite 数据库（开启 WAL 模式）
-- `/srv/courseware/data/uploads/`：私有课件目录（权限 `750`，**不对外静态暴露**）
-- `/srv/courseware/data/traces/`：JSONL 运行轨迹日志
+1. 安装 Python 3.12、Caddy 后，检出仓库并运行 `bash /srv/courseware/repo/deploy/setup_ubuntu.sh`。确保运行脚本的用户有权限创建虚拟环境和安装依赖，服务用户可读取仓库和虚拟环境。
+2. 复制 `deploy/.env.example` 到 `/srv/courseware/.env`，填写随机密钥、实际主机名或 IP、对应的 HTTPS CSRF 来源、临时演示密码和模型配置。例如用 `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'` 生成密钥。设置 `sudo chown root:www-data /srv/courseware/.env && sudo chmod 640 /srv/courseware/.env`。勿提交或公开该文件。`DJANGO_DB_PATH`、`DJANGO_STATIC_ROOT` 保持为绝对路径。
+3. 以下每条命令均使用服务相同的工作目录、用户和 systemd EnvironmentFile；不依赖当前 shell 的变量。`seed_demo` 会打印新账号的临时口令，保护终端和日志；默认不会重置已有账号密码。
 
-## 部署步骤
-1. 拉取仓库到 `/srv/courseware/repo`，检查空间并初始化目录与虚拟环境：
    ```bash
-   bash /srv/courseware/repo/deploy/setup_ubuntu.sh
+   cd /srv/courseware/repo
+   sudo systemd-run --quiet --wait --pipe --collect -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py migrate --noinput
+   sudo systemd-run --quiet --wait --pipe --collect -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py seed_demo
+   sudo systemd-run --quiet --wait --pipe --collect -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py collectstatic --noinput
    ```
-2. 配置环境变量：
+
+   使用同样的 `systemd-run` 前缀运行 `manage.py changepassword t01` 等，为每个启用的演示账号分别设置不同的强密码；禁用不需要的账号。预置命令不会覆盖已有密码，切勿使用 `--reset-passwords` 批量重置为同一口令。确保密码不留在命令行参数中。
+4. 将 `deploy/Caddyfile` 复制到 `/etc/caddy/Caddyfile`，把 `{$SITE_ADDRESS}` 改为与 `DJANGO_ALLOWED_HOSTS` 和 `DJANGO_CSRF_TRUSTED_ORIGINS` 相符的实际域名或 IP。默认 `tls internal` 需要在访问设备上安全安装并信任 Caddy 内部 CA；如用公网证书，按实际域名和 Caddy 文档配置。验证并启动：
+
    ```bash
-   cp /srv/courseware/repo/deploy/.env.example /srv/courseware/.env
-   # 编辑填入 DEEPSEEK_API_KEY、DJANGO_SECRET_KEY 与实际局域网 IP
-   ```
-3. 执行数据库迁移与演示账号预置（待乙交付 Django 工程后运行）：
-   ```bash
-   /srv/courseware/venv/bin/python manage.py migrate
-   /srv/courseware/venv/bin/python manage.py collectstatic --noinput
-   ```
-4. 配置 Caddy 并启动三进程：
-   ```bash
-   sudo cp /srv/courseware/repo/deploy/Caddyfile /etc/caddy/Caddyfile
+   sudo caddy validate --config /etc/caddy/Caddyfile
    sudo systemctl enable --now gunicorn courseware-worker caddy
    ```
 
-## D8 部署验收检查项（对应《项目概述》§12.3）
-- [ ] `df -h / .` 确认磁盘空间充足；
-- [ ] 同学设备可访问本机 443 端口且证书受信任；
-- [ ] `sudo systemctl restart gunicorn` 重启后，账号与历史作答记录完整保留；
-- [ ] 建库中途 `sudo systemctl restart courseware-worker` 中断后，任务自动标为 `interrupted`，教师在页面点击「重试」可沿用原课件版本正常跑通且不重复投放题目。
+5. 在目标机以步骤 3 的同一 `systemd-run` 前缀运行 `manage.py showmigrations` 和 `manage.py shell -c 'from django.conf import settings; print(settings.DATABASES["default"]["NAME"], settings.STATIC_ROOT)'`，核对数据库、迁移状态和静态目录。检查 Caddy 用户可读取静态文件，但不可读取私有上传目录。
+
+## 待目标机验收
+
+- 从第二台设备验证 HTTPS 证书受信任、教师和学生用各自密码登录、普通及 HTMX POST 成功且 CSRF 仍开启。
+- 请求实际 `/static/` 资源并确认成功，确认上传原件不能通过静态路径访问。
+- 检查磁盘空间；重启 Gunicorn 后验证账号与历史数据保留。
+- 建库中途重启唯一 Worker，验证任务中断及页面重试；真实模型、上传和恢复流程另行冒烟。

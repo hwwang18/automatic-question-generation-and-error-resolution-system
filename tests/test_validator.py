@@ -109,7 +109,7 @@ def test_q6_near_duplicate_is_only_a_note(validator, question, kp, blocks, locat
 
 
 def test_q7_variant_must_point_to_source_block(validator, question, kp, blocks, locator) -> None:
-    # 同一页但不同 block：Q5 的同页规则会通过，Q7 的块级保真必须拦住
+    # 同一页但不同 block：Q5、Q7 均应拦截
     fake_source = Anchor(
         document_id="doc_01",
         page=5,
@@ -172,5 +172,19 @@ def test_optional_llm_self_check(validator, question, kp, blocks, locator) -> No
         [{"pass": False, "defects": ["存在两个可争议答案"], "fix_hint": "重写干扰项"}]
     )
     result = _validate(validator, question, kp, blocks, locator, llm=llm)
-    assert any(rule.startswith("LLM_check") for rule in result.failed_rules)
+    assert result.passed
+    assert "LLM_check" in result.fix_hint
     assert llm.calls[0]["prompt_version"] == "A2_check_v1"
+
+
+def test_explicit_answer_leak_and_ordinary_letter(validator, question, kp, blocks, locator):
+    leaked = question.model_copy(update={"stem": "本题正确答案是A，请选择。"})
+    assert any(r.startswith("S1") for r in _validate(validator, leaked, kp, blocks, locator).failed_rules)
+    ordinary = question.model_copy(update={"stem": "A 公司的模型训练误差很低，验证误差很高，最可能出现什么情况？"})
+    assert not any(r.startswith("S1") for r in _validate(validator, ordinary, kp, blocks, locator).failed_rules)
+
+
+def test_fuzzy_source_does_not_authorize_question(validator, question, kp, blocks, locator):
+    fuzzy = kp.sources[0].model_copy(update={"match": "fuzzy"})
+    bad_kp = kp.model_copy(update={"sources": [fuzzy]})
+    assert any(r.startswith("Q5") for r in _validate(validator, question, bad_kp, blocks, locator).failed_rules)

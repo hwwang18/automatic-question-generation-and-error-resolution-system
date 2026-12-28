@@ -182,7 +182,7 @@ class _DirtyLLM:
         system_prompt: str,
         user_prompt: str,
         temperature: float = 0.2,
-        run_id: Optional[str] = None,
+        run_id: str | None = None,
     ):
         # 故意返回裸 list + 非法 difficulty/kind + 缺失字段 + 同节重复条目
         return [
@@ -307,6 +307,7 @@ class _EmptyAuthor:
         n: int = 3,
         llm: LLMClient,
         locator: AnchorLocator,
+        run_id: str | None = None,
     ) -> list[Question]:
         return [
             Question(

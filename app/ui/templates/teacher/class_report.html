@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load md_render %}
 {% block title %}班级聚合报告 - {{ classroom.name }}{% endblock %}
 
 {% block content %}
@@ -18,9 +19,10 @@
     <thead>
       <tr>
         <th>KP</th>
-        <th>名称</th>
+        <th class="col-kp-name">名称</th>
         <th>未消解比例</th>
         <th>顽固比例</th>
+        <th>阻塞数</th>
         <th>高频错选（教学信号）</th>
         <th>课件页码</th>
       </tr>
@@ -28,15 +30,21 @@
     <tbody>
       {% for item in report.kp_weakness %}
         <tr>
-          <td>{{ item.kp_id }}</td>
-          <td>{{ item.title }}</td>
-          <td>{{ item.unresolved_rate }}</td>
-          <td>{{ item.stubborn_rate }}</td>
-          <td><strong>{{ item.top_wrong_option|default:"—" }}</strong></td>
+          <td><code class="id-chip" title="{{ item.kp_id }}">{{ item.kp_id|short_id:12 }}</code></td>
+          <td class="col-kp-name">{{ item.title }}</td>
+          <td>{{ item.unresolved_rate|default_if_none:"未评测" }}</td>
+          <td>{{ item.stubborn_rate|default_if_none:"未评测" }}</td>
+          <td>{{ item.blocked }}</td>
+          <td>
+            {% if item.top_wrong_question %}
+              <code class="id-chip" title="{{ item.top_wrong_question }}">{{ item.top_wrong_question|short_id:12 }}</code>
+            {% endif %}
+            <strong>{{ item.top_wrong_option|default:"—" }}</strong>
+          </td>
           <td>{{ item.pages|join:", " }}</td>
         </tr>
       {% empty %}
-        <tr><td colspan="6">暂无作答聚合数据。</td></tr>
+        <tr><td colspan="7">暂无作答聚合数据。</td></tr>
       {% endfor %}
     </tbody>
   </table></div>
