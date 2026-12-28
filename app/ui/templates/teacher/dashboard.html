@@ -2,31 +2,34 @@
 {% block title %}教师工作台{% endblock %}
 
 {% block content %}
-<section>
-  <h1>教师工作台</h1>
-  <p>负责班级列表（上传课件、抽检题目、查看班级薄弱点聚合）：</p>
-
+<section class="page">
+  <div class="page-heading"><div><span class="eyebrow">TEACHER WORKSPACE</span><h1>教师工作台</h1>
+  <p class="lead">管理负责班级的课件、题目质量与学习情况。</p></div></div>
+  <div class="card-grid">
   {% for cls in classes %}
-    <article style="border:1px solid #ddd; padding:1rem; margin-bottom:1rem;">
-      <h2>{{ cls.name }}（{{ cls.class_id }}）</h2>
-      <p>学生人数：{{ cls.student_ids|length }}</p>
+    <article class="class-card">
+      <span class="eyebrow">班级 · {{ cls.class_id }}</span>
+      <h2>{{ cls.name }}</h2>
+      <p class="small">{{ cls.student_ids|length }} 位学生</p>
 
       <form method="post"
             action="/teacher/classes/{{ cls.class_id }}/documents/"
             enctype="multipart/form-data">
         {% csrf_token %}
-        <label>上传课件（支持 .pptx 或有文字层的 .pdf）：</label>
-        <input type="file" name="file" accept=".pptx,.pdf" required />
-        <button type="submit">上传并建库</button>
+        <div class="field"><label for="file-{{ cls.class_id }}">上传课件</label>
+        <input id="file-{{ cls.class_id }}" type="file" name="file" accept=".pptx,.pdf" required />
+        <span class="helper">支持 PPTX 或有文字层的 PDF</span></div>
+        <button type="submit">上传并建库 →</button>
       </form>
 
-      <p style="margin-top:0.75rem;">
-        <a href="/teacher/classes/{{ cls.class_id }}/questions/">题目抽检与管理</a> |
-        <a href="/teacher/classes/{{ cls.class_id }}/report/">查看班级聚合报告</a>
-      </p>
+      <div class="action-row">
+        <a href="/teacher/classes/{{ cls.class_id }}/questions/">题目抽检</a>
+        <a href="/teacher/classes/{{ cls.class_id }}/report/">班级报告</a>
+      </div>
     </article>
   {% empty %}
-    <p>暂无负责的班级。</p>
+    <div class="empty-state"><h2>暂无负责的班级</h2><p>班级分配完成后会显示在这里。</p></div>
   {% endfor %}
+  </div>
 </section>
 {% endblock %}

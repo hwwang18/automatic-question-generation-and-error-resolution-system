@@ -2,17 +2,19 @@
 {% block title %}班级聚合报告 - {{ classroom.name }}{% endblock %}
 
 {% block content %}
-<section>
-  <h1>班级聚合报告：{{ classroom.name }}</h1>
-  <p>班级人数：{{ report.students }} | 生成时间：{{ report.generated_at }}</p>
-  <p>
-    题目质量统计：待复核 {{ report.item_quality.needs_review|default:0 }} |
-    已退回 {{ report.item_quality.rejected|default:0 }} |
-    阻塞 {{ report.item_quality.blocked|default:0 }}
-  </p>
+<section class="page">
+  <p class="breadcrumb"><a href="/teacher/">教师工作台</a><span>/</span>班级报告</p>
+  <div class="page-heading"><div><span class="eyebrow">CLASS INSIGHTS</span><h1>班级聚合报告</h1>
+  <p class="lead">{{ classroom.name }} · 生成于 {{ report.generated_at }}</p></div></div>
+  <div class="metric-grid">
+    <div class="metric-card"><span class="metric-card__value">{{ report.students }}</span><span class="metric-card__label">班级学生</span></div>
+    <div class="metric-card"><span class="metric-card__value">{{ report.item_quality.needs_review|default:0 }}</span><span class="metric-card__label">待复核题目</span></div>
+    <div class="metric-card"><span class="metric-card__value">{{ report.item_quality.rejected|default:0 }}</span><span class="metric-card__label">已退回题目</span></div>
+    <div class="metric-card"><span class="metric-card__value">{{ report.item_quality.blocked|default:0 }}</span><span class="metric-card__label">阻塞错题</span></div>
+  </div>
 
-  <h2>共性薄弱知识点（按薄弱度排序）</h2>
-  <table border="1" cellpadding="6" cellspacing="0">
+  <h2 class="section-title">共性薄弱知识点</h2>
+  <div class="table-wrap"><table>
     <thead>
       <tr>
         <th>KP</th>
@@ -37,6 +39,6 @@
         <tr><td colspan="6">暂无作答聚合数据。</td></tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
 </section>
 {% endblock %}

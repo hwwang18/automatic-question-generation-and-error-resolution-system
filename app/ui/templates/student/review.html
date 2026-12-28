@@ -1,19 +1,26 @@
 {% extends "base.html" %}
 {% block title %}复盘 - {{ classroom.name }}{% endblock %}
 {% block content %}
-<p><a href="{% url 'student_dashboard' %}">返回班级</a> ·
-   <a href="{% url 'student_wrong_book' classroom.class_id %}">错题本</a></p>
-<h1>{{ classroom.name }} · 复盘</h1>
+<section class="page">
+<p class="breadcrumb"><a href="{% url 'student_dashboard' %}">我的班级</a><span>/</span>复盘报告</p>
+<div class="page-heading"><div><span class="eyebrow">LEARNING REVIEW</span><h1>学习复盘</h1>
+<p class="lead">{{ classroom.name }} · 回顾薄弱知识点，安排下一轮练习。</p></div>
 <form method="post" action="{% url 'student_generate_review' classroom.class_id %}">
-  {% csrf_token %}<button type="submit">生成最新复盘</button>
-</form>
+  {% csrf_token %}<button type="submit">生成最新复盘 →</button>
+</form></div>
 {% if report %}
-  <div style="white-space:pre-wrap">{{ report.narrative_md }}</div>
-{% else %}<p>尚未生成复盘。</p>{% endif %}
-{% if plan %}<h2>三轮计划</h2><ol>
+  <div class="metric-grid">
+    <div class="metric-card"><span class="metric-card__value">{{ report.summary.attempts|default:0 }}</span><span class="metric-card__label">本次作答</span></div>
+    <div class="metric-card"><span class="metric-card__value">{{ report.summary.wrong|default:0 }}</span><span class="metric-card__label">本次答错</span></div>
+    <div class="metric-card"><span class="metric-card__value">{{ report.summary.RESOLVED|default:0 }}</span><span class="metric-card__label">已消解知识点</span></div>
+  </div>
+  <h2 class="section-title">复盘内容</h2><div class="report-text">{{ report.narrative_md }}</div>
+{% else %}<div class="empty-state"><h2>还没有复盘报告</h2><p>完成练习后，点击“生成最新复盘”查看学习建议。</p></div>{% endif %}
+{% if plan %}<h2 class="section-title">三轮复习计划</h2><ol class="plan-list">
   {% for round in plan.rounds %}
-    <li>{{ round.goal }}：{{ round.count }} 题</li>
+    <li><span><strong>{{ round.goal }}</strong><br><span class="small muted">{{ round.count }} 题</span></span></li>
   {% endfor %}</ol>
-  <p>预计 {{ plan.estimate_min }} 分钟。</p>
+  <p class="small">预计 {{ plan.estimate_min }} 分钟。</p>
 {% endif %}
+</section>
 {% endblock %}

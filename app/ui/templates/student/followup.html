@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}错题讲解{% endblock %}
 {% block content %}
-{% include "student/partials/followup.html" %}
+<div class="page page--narrow"><p class="breadcrumb"><a href="{% url 'student_wrong_book' class_id %}">错题本</a><span>/</span>错题讲解</p>
+{% include "student/partials/followup.html" %}</div>
 {% endblock %}

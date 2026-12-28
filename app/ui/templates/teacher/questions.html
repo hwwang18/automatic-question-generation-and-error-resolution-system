@@ -2,14 +2,16 @@
 {% block title %}题目抽检 - {{ classroom.name }}{% endblock %}
 
 {% block content %}
-<section>
-  <h1>题目抽检：{{ classroom.name }}</h1>
-  <p><a href="/teacher/">返回工作台</a> | <a href="/teacher/classes/{{ classroom.class_id }}/report/">查看班级报告</a></p>
+<section class="page">
+  <p class="breadcrumb"><a href="/teacher/">教师工作台</a><span>/</span>题目抽检</p>
+  <div class="page-heading"><div><span class="eyebrow">QUESTION REVIEW</span><h1>题目抽检</h1>
+  <p class="lead">{{ classroom.name }} · 核对题目、标准答案与课件原文依据。</p></div>
+  <a class="button button--secondary" href="/teacher/classes/{{ classroom.class_id }}/report/">查看班级报告</a></div>
 
   {% for q in questions %}
     {% include "teacher/partials/question_row.html" %}
   {% empty %}
-    <p>当前班级暂无题目，请先上传课件建库。</p>
+    <div class="empty-state"><h2>当前没有可抽检的题目</h2><p>请先上传课件并等待建库完成。</p></div>
   {% endfor %}
 </section>
 {% endblock %}

@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% block title %}练习 - {{ classroom.name }}{% endblock %}
 {% block content %}
-<section>
-  <p><a href="{% url 'student_dashboard' %}">返回班级</a> ·
-     <a href="{% url 'student_wrong_book' classroom.class_id %}">错题本</a></p>
-  <h1>{{ classroom.name }} · 练习</h1>
+<section class="page page--narrow">
+  <p class="breadcrumb"><a href="{% url 'student_dashboard' %}">我的班级</a><span>/</span>{{ classroom.name }} · 练习</p>
+  <div class="page-heading"><div><span class="eyebrow">PRACTICE</span><h1>章节练习</h1>
+  <p class="lead">{{ classroom.name }} · 认真阅读题干后选择一个答案。</p></div>
+  <a class="button button--secondary" href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a></div>
   {% if question %}
-  <form method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
+  <form class="question-card" method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
         hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result">
     {% csrf_token %}
     <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
@@ -14,12 +15,16 @@
     <input type="hidden" name="variant_assignment_id" value="{{ question.variant_assignment_id }}">
     {% endif %}
     <input type="hidden" name="latency_s" value="0">
+    <div class="question-card__top"><span class="badge">单选题</span>
+    {% if question.variant_assignment_id %}<span class="badge badge--pending">错题变式</span>{% endif %}</div>
     <h2>{{ question.stem }}</h2>
+    <div class="option-list">
     {% for option in question.options %}
-      <p><label><input type="radio" name="selected_option" value="{{ option.id }}" required>
-      {{ option.id }}. {{ option.text }}</label></p>
+      <label class="option"><input type="radio" name="selected_option" value="{{ option.id }}" required>
+      <span class="option-id">{{ option.id }}</span><span>{{ option.text }}</span></label>
     {% endfor %}
-    <button type="submit">提交答案</button>
+    </div>
+    <button type="submit">提交答案 →</button>
   </form>
   <script>
     (() => {
@@ -32,9 +37,9 @@
   </script>
   <div id="answer-result" aria-live="polite"></div>
   {% elif completed %}
-    <p>当前已开放的普通题已练完，可以查看错题本或生成复盘。</p>
-    <p><a href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a> ·
-       <a href="{% url 'student_review' classroom.class_id %}">生成复盘</a></p>
-  {% else %}<p>当前班级尚无已开放题目。</p>{% endif %}
+    <div class="empty-state"><h2>本轮练习已完成</h2><p>当前已开放的普通题已练完，可以继续处理错题或生成复盘。</p>
+    <div class="action-row action-row--center"><a class="button" href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a>
+       <a class="button button--secondary" href="{% url 'student_review' classroom.class_id %}">生成复盘</a></div></div>
+  {% else %}<div class="empty-state"><h2>暂无可练习的题目</h2><p>请等待教师开放课件题目。</p></div>{% endif %}
 </section>
 {% endblock %}

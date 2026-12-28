@@ -1,10 +1,11 @@
-<section>
+<section class="result-card {% if result.grade.attempt.is_correct %}result-card--correct{% else %}result-card--wrong{% endif %}" aria-live="polite">
   {% if result.grade.attempt.is_correct %}
-    <h2>回答正确</h2>
+    <span class="eyebrow">ANSWER CHECKED</span><h2>回答正确</h2>
+    <p>这道题已记录，可以继续练习。</p>
   {% else %}
-    <h2>回答错误</h2>
+    <span class="eyebrow">ANSWER CHECKED</span><h2>回答错误</h2>
     <p>正确选项：{{ result.grade.correct_answer }}</p>
     {% include "student/partials/followup_form.html" with auto_load=True %}
   {% endif %}
-  {% if result.wrong_item %}<p>错题状态：{{ result.wrong_item.state }}</p>{% endif %}
+  {% if result.wrong_item %}<p class="small">错题状态：<span class="badge badge--{{ result.wrong_item.state|lower }}">{{ result.wrong_item.state }}</span></p>{% endif %}
 </section>

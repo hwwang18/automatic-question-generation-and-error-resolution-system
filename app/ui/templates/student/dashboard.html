@@ -1,15 +1,20 @@
 {% extends "base.html" %}
 {% block title %}学生工作台{% endblock %}
 {% block content %}
-<section>
-  <h1>我的班级</h1>
+<section class="page">
+  <div class="page-heading"><div><span class="eyebrow">STUDENT WORKSPACE</span><h1>我的班级</h1>
+  <p class="lead">选择班级开始练习，或继续处理上次的错题。</p></div></div>
+  <div class="card-grid">
   {% for classroom in classes %}
-    <article>
+    <article class="class-card">
+      <span class="eyebrow">课程班级</span>
       <h2>{{ classroom.name }}</h2>
-      <p><a href="{% url 'student_practice' classroom.pk %}">开始练习</a> ·
-      <a href="{% url 'student_wrong_book' classroom.pk %}">错题本</a> ·
-      <a href="{% url 'student_review' classroom.pk %}">复盘</a></p>
+      <p class="small">根据课件练习，查看讲解并安排复盘。</p>
+      <div class="action-row"><a class="button" href="{% url 'student_practice' classroom.pk %}">开始练习 →</a>
+      <a href="{% url 'student_wrong_book' classroom.pk %}">错题本</a>
+      <a href="{% url 'student_review' classroom.pk %}">复盘</a></div>
     </article>
-  {% empty %}<p>当前账号尚未加入班级。</p>{% endfor %}
+  {% empty %}<div class="empty-state"><h2>尚未加入班级</h2><p>请联系负责教师确认班级名单。</p></div>{% endfor %}
+  </div>
 </section>
 {% endblock %}

@@ -2,13 +2,11 @@
 {% block title %}建库任务进度 - {{ job.job_id }}{% endblock %}
 
 {% block content %}
-<section>
-  <h1>建库任务状态</h1>
-  <p>班级：{{ classroom.name }} | 课件版本：<code>{{ job.document_id }}</code>（{{ job.file_type|upper }}）</p>
-  <p>
-    <a href="/teacher/classes/{{ classroom.class_id }}/documents/{{ job.document_id }}/">下载原件</a> |
-    <a href="/teacher/">返回工作台</a>
-  </p>
+<section class="page page--narrow">
+  <p class="breadcrumb"><a href="/teacher/">教师工作台</a><span>/</span>建库进度</p>
+  <div class="page-heading"><div><span class="eyebrow">BUILD PROGRESS</span><h1>建库任务状态</h1>
+  <p class="lead">{{ classroom.name }} · {{ job.file_type|upper }} · 课件版本 <code>{{ job.document_id }}</code></p></div></div>
+  <div class="action-row"><a class="button button--secondary" href="/teacher/classes/{{ classroom.class_id }}/documents/{{ job.document_id }}/">下载原件</a></div>
 
   {% include "teacher/partials/job_status_card.html" %}
 </section>
