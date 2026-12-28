@@ -97,6 +97,13 @@ DATABASES = {
             # 建库 Worker 并发写时避免立刻抛 "database is locked"
             "timeout": 20,
         },
+        # 测试库使用文件而非内存共享缓存：内存库的 shared-cache 表锁不遵守
+        # busy_timeout，会让并发幂等测试偶发 "database table is locked"。
+        "TEST": {
+            "NAME": os.environ.get(
+                "DJANGO_TEST_DB_PATH", str(BASE_DIR / "test_db.sqlite3")
+            )
+        },
     }
 }
 
