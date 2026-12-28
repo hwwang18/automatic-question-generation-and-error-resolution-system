@@ -2,12 +2,13 @@
 
 用法::
 
-    python scripts/offline_demo_worker.py --job-id job_xxx
-    python scripts/offline_demo_worker.py            # 消费队列中最早的一条
+    python scripts/offline_demo_worker.py             # 常驻监听，自动消费新上传任务
+    python scripts/offline_demo_worker.py --once      # 只消费队列中最早的一条后退出
 
 注意：
 - 仅在本地测试/演示使用，结果写入 Trace 的 validation 为 ``mock``；
 - 模型输出由规则生成，不代表真实 LLM 的题目质量；
+- 与真实 Worker 共用单实例锁，启动真实 Worker 前需先停止本进程；
 - 真实 API 验收仍需配置 DEEPSEEK_API_KEY 后运行 ``python -m app.worker.runner``。
 """
 
@@ -18,6 +19,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
 import django
@@ -174,52 +176,31 @@ class HeuristicDemoLLM(MockLLM):
         }
 
 
-def _task_for_job(job_id: str):
-    from django.db import transaction
-
-    from app.db import models as db
-    from app.worker.runner import BuildJobTask
-
-    with transaction.atomic():
-        row = (
-            db.BuildJob.objects.select_related("document", "course")
-            .filter(pk=job_id, status=db.BuildJobStatus.QUEUED)
-            .first()
-        )
-        if row is None:
-            raise SystemExit(f"任务 {job_id} 不存在或不是 queued 状态")
-        row.status = db.BuildJobStatus.RUNNING
-        row.progress_stage = "parsing"
-        row.error_message = ""
-        row.save(update_fields=["status", "progress_stage", "error_message", "updated_at"])
-        return BuildJobTask(
-            job_id=row.pk,
-            document_id=row.document_id,
-            class_id=row.classroom_id,
-            course_id=row.course_id,
-            file_path=row.document.stored_path,
-            file_type=row.document.file_type,
-            course_name=row.course.name,
-        )
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="离线演示 Worker（规则模拟 LLM）")
-    parser.add_argument("--job-id", help="只处理指定任务；不传则消费队列中最早一条")
+    parser.add_argument("--once", action="store_true", help="只消费队列中最早的一条后退出")
+    parser.add_argument("--poll-interval", type=float, default=2.0)
     parser.add_argument("--max-workers", type=int, default=3)
     args = parser.parse_args()
 
     from app.core.llm import build_trace
-    from app.worker.runner import build_default_worker, DjangoBuildJobStore
+    from app.worker.runner import build_default_worker, worker_instance_lock
 
     trace = build_trace()
-    worker = build_default_worker(llm=HeuristicDemoLLM(trace=trace), max_workers=args.max_workers)
-    if args.job_id:
-        task = _task_for_job(args.job_id)
-        worker.process_task(task)
-    else:
+    with worker_instance_lock():
+        worker = build_default_worker(
+            llm=HeuristicDemoLLM(trace=trace), max_workers=args.max_workers
+        )
         worker.recover_interrupted_jobs()
-        worker.run_once()
+        if args.once:
+            worker.run_once()
+            return
+        try:
+            while True:
+                if not worker.run_once():
+                    time.sleep(args.poll_interval)
+        except KeyboardInterrupt:
+            return
 
 
 if __name__ == "__main__":
