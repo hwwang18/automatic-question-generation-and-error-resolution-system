@@ -92,6 +92,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "app.ui.context_processors.navigation",
             ],
         },
     },
@@ -131,7 +132,8 @@ USE_TZ = True
 # ---------------------------------------------------------------------------
 # 静态文件与私有数据目录
 # ---------------------------------------------------------------------------
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
+STATICFILES_DIRS = [BASE_DIR / "app" / "ui" / "static"]
 STATIC_ROOT = Path(os.environ.get("DJANGO_STATIC_ROOT", str(BASE_DIR / "staticfiles")))
 
 # 课件原件、Trace JSONL 均放在私有目录，禁止通过静态文件路径直接访问

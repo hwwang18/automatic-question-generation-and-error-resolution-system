@@ -1,49 +1,220 @@
-<!DOCTYPE html>
+{% load static %}<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{% block title %}课件驱动出题与错题消解系统{% endblock %}</title>
-  <style>
-    :root{color-scheme:light;--ink:#14233b;--muted:#62738d;--line:#dbe4f0;--surface:#fff;--bg:#f4f7fc;--blue:#285de0;--blue-dark:#1746bb;--pale:#edf3ff;--green:#187f5a;--green-bg:#e9f8f1;--orange:#9b5a09;--orange-bg:#fff3dd;--red:#ad3c49;--red-bg:#fff0f1;--shadow:0 18px 55px rgba(27,56,107,.07)}
-    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}button,input,select{font:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}h1,h2,h3,p{margin-top:0}h1{font-size:clamp(1.75rem,2.6vw,2.45rem);line-height:1.2;letter-spacing:-.035em}h2{font-size:1.18rem;line-height:1.35}p{color:var(--muted)}strong{color:var(--ink)}code{background:#eef2f8;padding:.15rem .4rem;border-radius:.35rem;color:#29436a}blockquote{margin:1rem 0;padding:1rem 1.2rem;background:#f3f7ff;border-left:4px solid #90adfa;border-radius:0 .7rem .7rem 0;color:#29436a}
-    :focus-visible{outline:3px solid #7fa5ff;outline-offset:3px}.skip-link{position:absolute;left:-9999px;top:8px;background:#fff;padding:.45rem .8rem;z-index:20}.skip-link:focus{left:8px}
-    .site-header{background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}.site-nav{max-width:1180px;margin:auto;min-height:72px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;gap:18px}.brand{display:flex;align-items:center;gap:12px;color:var(--ink);font-weight:800;letter-spacing:-.025em}.brand:hover{text-decoration:none}.brand-mark{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:linear-gradient(140deg,#285de0,#70a5ff);color:white;font-size:1.1rem;box-shadow:0 7px 16px rgba(40,93,224,.2)}.header-actions{display:flex;align-items:center;gap:12px}.header-link{font-weight:650}.user-pill{border:1px solid var(--line);border-radius:999px;padding:.28rem .8rem;color:var(--muted);font-size:.86rem}.logout-form{margin:0}.site-main{max-width:1180px;min-height:calc(100vh - 73px);margin:auto;padding:42px 24px 80px}
-    .page{max-width:100%}.page--narrow{max-width:780px;margin:auto}.page-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:28px}.eyebrow{display:block;color:var(--blue);font-weight:800;letter-spacing:.12em;font-size:.75rem;text-transform:uppercase;margin-bottom:8px}.lead{max-width:68ch;margin:0;color:var(--muted)}.breadcrumb{font-size:.9rem;margin:0 0 20px;color:var(--muted)}.breadcrumb a{font-weight:650}.breadcrumb span{padding:0 .45rem;color:#aab7c9}.section-title{margin:32px 0 16px}.surface,.class-card,.question-card,.result-card,.metric-card,.empty-state{background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}.surface{padding:28px}.surface + .surface{margin-top:18px}.card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:18px}.class-card{padding:25px;display:flex;flex-direction:column;gap:8px}.class-card h2{margin:0}.class-card p{margin:0}.class-card .action-row{margin-top:auto;padding-top:18px}.muted{color:var(--muted)}.small{font-size:.88rem}.subtle{color:#8291a8}.action-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.button,button[type=submit],button[hx-post]{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--blue);background:var(--blue);color:#fff;border-radius:10px;padding:.67rem 1.05rem;min-height:42px;font-weight:750;line-height:1.2;text-decoration:none;box-shadow:0 5px 13px rgba(40,93,224,.13);transition:background .18s,transform .18s,box-shadow .18s}.button:hover,button[type=submit]:hover,button[hx-post]:hover{background:var(--blue-dark);border-color:var(--blue-dark);color:#fff;text-decoration:none;transform:translateY(-1px)}.button--secondary,button.button--secondary,button[type=submit].button--secondary,button[hx-post].button--secondary{background:#fff;color:var(--blue);box-shadow:none}.button--secondary:hover,button.button--secondary:hover,button[type=submit].button--secondary:hover{background:var(--pale);color:var(--blue-dark);border-color:#b7caff}.button--danger,button[hx-post].button--danger{background:#fff;border-color:#f0c9ce;color:var(--red);box-shadow:none}.button--danger:hover,button[hx-post].button--danger:hover{background:var(--red-bg);border-color:#e6a3ac;color:var(--red)}.button--quiet,button.button--quiet{background:transparent;color:var(--muted);border-color:var(--line);box-shadow:none}.button--quiet:hover{background:#f4f7fb;color:var(--ink);border-color:#cbd8e8}
-    .field{margin-bottom:18px}.field label{display:block;color:var(--ink);font-size:.92rem;font-weight:750;margin-bottom:7px}.field input[type=text],.field input[type=password],.field input[type=file]{width:100%;min-height:44px;padding:.65rem .8rem;border:1px solid #cbd7e7;border-radius:10px;background:#fff;color:var(--ink)}.field input:focus{border-color:var(--blue);outline:3px solid #dbe7ff}.helper{display:block;font-size:.83rem;color:var(--muted);margin-top:6px}.alert{border-radius:11px;padding:.85rem 1rem;margin:18px 0}.alert--error{border:1px solid #ecc4ca;background:var(--red-bg);color:var(--red)}.alert--info{border:1px solid #c9d9fb;background:#f1f6ff;color:#28529c}.alert--success{border:1px solid #bde4cf;background:var(--green-bg);color:var(--green)}.badge{display:inline-flex;align-items:center;gap:5px;padding:.2rem .65rem;border-radius:999px;background:#edf2f8;color:#52657f;font-size:.76rem;font-weight:800;letter-spacing:.02em}.badge--active,.badge--succeeded,.badge--resolved,.badge--approved{background:var(--green-bg);color:var(--green)}.badge--pending,.badge--running,.badge--queued,.badge--needs-review{background:var(--orange-bg);color:var(--orange)}.badge--blocked,.badge--failed,.badge--rejected,.badge--stubborn{background:var(--red-bg);color:var(--red)}
-    .question-card{padding:28px;margin-bottom:18px}.question-card__top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}.question-card h2{font-size:1.35rem;margin-bottom:22px}.option-list{display:grid;gap:11px;margin:0 0 24px}.option{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:12px;padding:13px 16px;cursor:pointer;color:var(--ink);transition:border-color .18s,background .18s}.option:hover{border-color:#a7bdfa;background:#f8faff}.option:has(input:checked){border-color:var(--blue);background:#edf3ff;box-shadow:inset 0 0 0 1px var(--blue)}.option input{accent-color:var(--blue);width:18px;height:18px;margin:0}.option-id{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:8px;background:#e9eef8;font-weight:800;color:#415d8a}.option:has(input:checked) .option-id{background:var(--blue);color:#fff}.result-card{padding:24px;margin:20px 0}.result-card--correct{border-left:5px solid #2ca774}.result-card--wrong{border-left:5px solid #e08a56}.result-card h2{margin-bottom:9px}.result-card p:last-child{margin-bottom:0}.feedback-list{display:grid;gap:12px}.feedback-list p{margin:0}.feedback-list strong{display:block;font-size:.82rem;letter-spacing:.03em;color:#566b89}.feedback-evidence{font-size:1rem}
-    .upload-panel{display:grid;grid-template-columns:1fr auto;gap:16px;align-items:end;padding:18px;border:1px dashed #b9caeb;border-radius:13px;background:#f9fbff}.upload-panel .field{margin:0}.job-progress{height:10px;border-radius:999px;background:#e6edf7;overflow:hidden;margin:18px 0}.job-progress__bar{height:100%;width:70%;border-radius:inherit;background:linear-gradient(90deg,#2b62e9,#74a6ff);animation:progress 1.4s ease-in-out infinite alternate}@keyframes progress{to{width:83%}}.job-status{border:1px solid var(--line);border-radius:15px;background:white;padding:25px;margin-top:20px}.job-status__top{display:flex;justify-content:space-between;gap:12px;align-items:center}.question-review{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;margin-bottom:18px}.question-review__head{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.question-review ul{padding-left:24px}.question-review li{margin:.35rem 0}.question-review__actions{display:flex;flex-wrap:wrap;gap:10px}.table-wrap{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}.table-wrap>table:not(.md-table){border-collapse:collapse;width:100%;min-width:680px}th,td{text-align:left;padding:13px 17px;border-bottom:1px solid #eaf0f7;vertical-align:top}th{background:#f5f8fd;color:#566b88;font-size:.8rem;letter-spacing:.02em;white-space:nowrap}tr:last-child td{border-bottom:0}tbody tr:hover{background:#fbfcff}.col-kp-name{min-width:160px;max-width:280px}.id-chip{display:inline-block;max-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font-size:.82rem}.md-table-wrap{margin:.75rem 0;box-shadow:none;border-radius:10px}.md-table{border-collapse:collapse;width:100%;min-width:auto;font-size:.94rem}.md-table th,.md-table td{padding:8px 12px;border:1px solid var(--line)}.md-body{white-space:normal;overflow-wrap:anywhere;word-break:break-word}.md-body h3{font-size:1.15rem;margin:.2rem 0 .8rem}.md-body h4{font-size:1rem;margin:1.1rem 0 .4rem;color:#29436a}.md-body p{margin:.35rem 0;color:var(--ink)}.md-body ul{margin:.35rem 0 .7rem;padding-left:1.3rem}.md-body li{margin:.2rem 0}.question-stem{margin-bottom:22px}.question-stem .stem-text{font-size:1.18rem;font-weight:700;line-height:1.45;color:var(--ink);margin:0 0 .5rem}.review-note-field{flex:1 1 240px;display:flex;align-items:center;gap:8px;font-size:.88rem;font-weight:650;color:var(--muted)}.review-note-input{flex:1;min-width:140px;min-height:40px;padding:.45rem .7rem;border:1px solid #cbd7e7;border-radius:9px;background:#fff;color:var(--ink)}.review-note-input:focus{border-color:var(--blue);outline:3px solid #dbe7ff}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin:20px 0}.metric-card{padding:19px}.metric-card__value{font-size:1.65rem;font-weight:850;line-height:1.2;display:block}.metric-card__label{font-size:.85rem;color:var(--muted)}.empty-state{padding:44px 24px;text-align:center;color:var(--muted)}.empty-state h2{color:var(--ink)}.state-list{display:grid;gap:14px}.state-row{background:#fff;border:1px solid var(--line);border-radius:15px;padding:20px 22px;display:flex;align-items:center;justify-content:space-between;gap:20px}.state-row h2{margin:0 0 4px}.state-row p{margin:0}.report-text{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;line-height:1.85;background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;color:var(--ink)}.plan-list{counter-reset:plan;list-style:none;padding:0;display:grid;gap:12px}.plan-list li{counter-increment:plan;display:flex;align-items:center;gap:13px;background:white;border:1px solid var(--line);border-radius:12px;padding:15px 18px}.plan-list li:before{content:counter(plan);display:grid;place-items:center;flex:none;width:29px;height:29px;border-radius:9px;background:var(--pale);color:var(--blue);font-weight:800}
-    .auth-page{max-width:440px;margin:clamp(24px,8vh,90px) auto}.auth-card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:34px;box-shadow:var(--shadow)}.auth-card h1{margin-bottom:8px}.auth-card .button, .auth-card button[type=submit]{width:100%}.auth-note{margin:20px 0 0;font-size:.86rem;text-align:center}.action-row--center{justify-content:center}.badge--needs_review{background:var(--orange-bg);color:var(--orange)}.page-footer{margin-top:42px;padding-top:18px;border-top:1px solid var(--line);font-size:.8rem;color:#91a0b5}
-    @media(max-width:700px){.site-nav{padding:12px 18px;min-height:64px;flex-wrap:wrap}.brand{font-size:.93rem}.brand-mark{width:32px;height:32px}.header-actions{gap:7px}.user-pill{display:none}.site-main{padding:26px 16px 55px}.page-heading{display:block}.page-heading .action-row{margin-top:18px}.surface,.question-card,.auth-card{padding:20px}.upload-panel{grid-template-columns:1fr}.upload-panel button{width:100%}.state-row{align-items:flex-start;flex-direction:column}.state-row .action-row{width:100%}.state-row .button{width:100%}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.header-link{font-size:.85rem}.logout-form button{min-height:35px;padding:.45rem .7rem}}
-    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
-  </style>
-  <!-- 轻量级 HTMX，支持局部刷新讲解、变式与建库进度轮询 -->
+  <link rel="stylesheet" href="{% static 'ui/app.css' %}" />
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   {% block extra_head %}{% endblock %}
 </head>
 <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
-  <header class="site-header">
-    <nav class="site-nav" aria-label="主导航">
-      <a class="brand" href="/" aria-label="自动出题与错题消解系统首页"><span class="brand-mark" aria-hidden="true">✦</span><span>自动出题 · 错题消解</span></a>
-      {% if user.is_authenticated %}
-      <div class="header-actions">
-        {% if user.role == 'teacher' %}<a class="header-link" href="/teacher/">教师工作台</a>{% elif user.role == 'student' %}<a class="header-link" href="/student/">学生工作台</a>{% endif %}
-        <span class="user-pill">{{ user.display_name|default:user.username }}</span>
-        <form class="logout-form" method="post" action="/logout/">
-          {% csrf_token %}
-          <button class="button--quiet" type="submit">退出</button>
-        </form>
+
+  {% if user.is_authenticated %}
+  <div class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
+
+    <aside id="app-sidebar" class="sidebar" aria-label="主导航">
+      <a class="sidebar__brand" href="/" aria-label="自动出题与错题消解系统首页">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span>自动出题 · 错题消解</span>
+      </a>
+
+      {% if nav_classes %}
+      <div class="sidebar__switcher">
+        <details class="class-switcher">
+          <summary aria-label="快捷切换班级">
+            <span class="class-switcher__label">{% if nav_sidebar_class %}{{ nav_sidebar_class.name }}{% else %}切换班级{% endif %}</span>
+            <span class="class-switcher__caret" aria-hidden="true">▾</span>
+          </summary>
+          <div class="class-switcher__menu" role="menu">
+            {% for cls in nav_classes %}
+              {% if user.role == 'teacher' %}
+                {% if nav_section == 'questions' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'teacher_questions' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% elif nav_section == 'report' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'teacher_class_report' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% else %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'teacher_courseware' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% endif %}
+              {% elif user.role == 'student' %}
+                {% if nav_section == 'history' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'student_history' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% elif nav_section == 'wrong_book' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'student_wrong_book' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% elif nav_section == 'review' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'student_review' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% elif nav_section == 'overview' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'student_class_home' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% else %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'student_practice' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+          </div>
+        </details>
       </div>
       {% endif %}
-    </nav>
-  </header>
 
-  <main id="main-content" class="site-main">
-    {% block content %}{% endblock %}
-    <div class="page-footer">课件驱动的学习练习与错题复盘</div>
-  </main>
+      <nav class="sidebar__nav">
+        {% if user.role == 'teacher' %}
+        <div>
+          <div class="nav-group__label">工作台</div>
+          <div class="nav-list">
+            <a class="nav-item {% if nav_section == 'dashboard' %}nav-item--active{% endif %}" href="{% url 'teacher_dashboard' %}">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span class="nav-item__label">全部班级</span>
+            </a>
+          </div>
+        </div>
+        {% if nav_sidebar_class %}
+        <div>
+          <div class="nav-group__label">当前班级</div>
+          <div class="nav-list">
+            <a class="nav-item {% if nav_section == 'courseware' %}nav-item--active{% endif %}" href="{% url 'teacher_courseware' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
+              <span class="nav-item__label">课件与建库</span>
+              {% if nav_counts.active_jobs %}<span class="pulse-dot" title="有正在进行的建库任务"></span>{% endif %}
+              <span class="nav-item__badge">{{ nav_counts.docs|default:0 }}</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'questions' %}nav-item--active{% endif %}" href="{% url 'teacher_questions' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span class="nav-item__label">题库与抽检</span>
+              {% if nav_counts.needs_review %}<span class="nav-item__badge nav-item__badge--warn" title="待复核题目">{{ nav_counts.needs_review }}</span>{% endif %}
+              <span class="nav-item__badge">{{ nav_counts.questions|default:0 }}</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'report' %}nav-item--active{% endif %}" href="{% url 'teacher_class_report' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+              <span class="nav-item__label">班级报告</span>
+            </a>
+          </div>
+        </div>
+        {% endif %}
+        {% elif user.role == 'student' %}
+        <div>
+          <div class="nav-group__label">空间</div>
+          <div class="nav-list">
+            <a class="nav-item {% if nav_section == 'dashboard' %}nav-item--active{% endif %}" href="{% url 'student_dashboard' %}">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+              <span class="nav-item__label">我的班级</span>
+            </a>
+          </div>
+        </div>
+        {% if nav_sidebar_class %}
+        <div>
+          <div class="nav-group__label">学习中心</div>
+          <div class="nav-list">
+            <a class="nav-item {% if nav_section == 'overview' %}nav-item--active{% endif %}" href="{% url 'student_class_home' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+              <span class="nav-item__label">学习总览</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'practice' %}nav-item--active{% endif %}" href="{% url 'student_practice' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span class="nav-item__label">做题与题单</span>
+              <span class="nav-item__badge">{{ nav_counts.todo|default:0 }}</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'history' %}nav-item--active{% endif %}" href="{% url 'student_history' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+              <span class="nav-item__label">已做记录</span>
+              <span class="nav-item__badge">{{ nav_counts.history|default:0 }}</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'wrong_book' %}nav-item--active{% endif %}" href="{% url 'student_wrong_book' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              <span class="nav-item__label">错题本</span>
+              <span class="nav-item__badge {% if nav_counts.wrong_open %}nav-item__badge--warn{% endif %}">{{ nav_counts.wrong_open|default:0 }}</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'review' %}nav-item--active{% endif %}" href="{% url 'student_review' nav_sidebar_class_id %}">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+              <span class="nav-item__label">复盘报告</span>
+            </a>
+          </div>
+        </div>
+        {% endif %}
+        {% endif %}
+      </nav>
 
+      <div class="sidebar__footer">
+        <div class="user-avatar" aria-hidden="true">{{ user.display_name|default:user.username|slice:":1" }}</div>
+        <div class="user-meta">
+          <div class="user-meta__name">{{ user.display_name|default:user.username }}</div>
+          <div class="user-meta__role">{% if user.role == 'teacher' %}教师账号{% elif user.role == 'student' %}学生账号{% else %}系统用户{% endif %}</div>
+        </div>
+        <form method="post" action="/logout/" class="inline-form">
+          {% csrf_token %}
+          <button class="logout-btn" type="submit" title="退出登录" aria-label="退出登录">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </form>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar__left">
+          <button type="button" class="mobile-menu-btn" aria-label="打开菜单" onclick="toggleSidebar(true)">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="breadcrumb">{% block topbar_breadcrumb %}{% endblock %}</div>
+        </div>
+        <div class="topbar__right">{% block topbar_actions %}{% endblock %}</div>
+      </header>
+
+      <main id="main-content" class="content-wrap">
+        {% if messages %}
+          {% for message in messages %}
+            <div class="alert {% if message.tags == 'error' %}alert--error{% elif message.tags == 'success' %}alert--success{% else %}alert--info{% endif %}" role="status">{{ message }}</div>
+          {% endfor %}
+        {% endif %}
+        {% block content %}{% endblock %}
+        <div class="page-footer">课件驱动的自动出题与错题消解系统 · 所有判定由确定性代码核验</div>
+      </main>
+    </div>
+  </div>
+  {% else %}
+  <div class="auth-shell">
+    {% block auth_content %}{% endblock %}
+  </div>
+  {% endif %}
+
+  <script>
+    function toggleSidebar(open) {
+      const sb = document.getElementById('app-sidebar');
+      const bd = document.getElementById('sidebar-backdrop');
+      if (!sb || !bd) return;
+      sb.classList.toggle('is-open', open);
+      bd.classList.toggle('is-open', open);
+    }
+
+    document.addEventListener('click', (event) => {
+      document.querySelectorAll('details.class-switcher[open]').forEach((el) => {
+        if (!el.contains(event.target)) el.removeAttribute('open');
+      });
+    });
+
+    // 拖拽上传区：实时显示选中文件名与大小
+    document.querySelectorAll('.dropzone').forEach((zone) => {
+      const input = zone.querySelector('input[type="file"]');
+      const preview = zone.querySelector('.dropzone__file');
+      if (!input) return;
+      const updateName = () => {
+        if (preview && input.files && input.files.length > 0) {
+          const f = input.files[0];
+          const size = f.size < 1048576
+            ? (f.size / 1024).toFixed(1) + ' KB'
+            : (f.size / 1048576).toFixed(1) + ' MB';
+          preview.textContent = '已选择：' + f.name + '（' + size + '）';
+        }
+      };
+      input.addEventListener('change', updateName);
+      ['dragenter', 'dragover'].forEach((evt) => {
+        zone.addEventListener(evt, () => zone.classList.add('dropzone--drag'));
+      });
+      ['dragleave', 'drop'].forEach((evt) => {
+        zone.addEventListener(evt, () => zone.classList.remove('dropzone--drag'));
+      });
+    });
+  </script>
   {% block extra_js %}{% endblock %}
 </body>
 </html>

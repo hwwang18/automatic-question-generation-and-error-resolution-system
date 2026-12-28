@@ -10,19 +10,20 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 import hashlib
 import os
 import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 import signal
 import time
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from app.core.validator import normalize
 from app.modules.author import DefaultQuestionAuthor
@@ -290,10 +291,15 @@ class CourseBuildWorker:
         all_blocks: list[ParsedBlock],
         questions_per_kp: int,
         run_id: str = "",
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> list[Question]:
         active_kps = [kp for kp in kps if kp.status == "active"]
         if not active_kps:
             return []
+
+        total = len(active_kps)
+        if on_progress is not None:
+            on_progress(0, total)
 
         def _author_one(kp: KnowledgePoint) -> list[Question]:
             src_blocks = _select_blocks_for_kp(kp, all_blocks)
@@ -306,11 +312,29 @@ class CourseBuildWorker:
                 locator=self.locator,
             )
 
-        if self.max_workers > 1 and len(active_kps) > 1:
-            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(active_kps))) as pool:
-                nested = list(pool.map(_author_one, active_kps))
+        if self.max_workers > 1 and total > 1:
+            nested: list[list[Question]] = [[] for _ in range(total)]
+            done = 0
+            lock = threading.Lock()
+            with ThreadPoolExecutor(max_workers=min(self.max_workers, total)) as pool:
+                future_to_idx = {
+                    pool.submit(_author_one, kp): idx
+                    for idx, kp in enumerate(active_kps)
+                }
+                for future in as_completed(future_to_idx):
+                    idx = future_to_idx[future]
+                    nested[idx] = future.result()
+                    if on_progress is not None:
+                        with lock:
+                            done += 1
+                            current = done
+                        on_progress(current, total)
         else:
-            nested = [_author_one(kp) for kp in active_kps]
+            nested = []
+            for idx, kp in enumerate(active_kps, 1):
+                nested.append(_author_one(kp))
+                if on_progress is not None:
+                    on_progress(idx, total)
 
         seen = set()
         result = []
@@ -325,6 +349,14 @@ class CourseBuildWorker:
         """执行单个建库任务；任何异常都会记录到任务状态而不导致进程崩溃。"""
         stage = "parsing"
         run_id = f"{task.job_id}_{task.run_token[:12]}"
+        t0 = time.monotonic()
+        logger.info(
+            "开始建库任务 job=%s doc=%s type=%s file=%s",
+            task.job_id,
+            task.document_id,
+            task.file_type,
+            os.path.basename(task.file_path),
+        )
         try:
             # 阶段 1：文档解析
             self.store.update_job_progress(
@@ -335,6 +367,12 @@ class CourseBuildWorker:
             )
             self.store.update_job_progress(task.job_id, status="running", progress_stage="parsing", run_token=task.run_token, diagnostics={"run_id": run_id, "parse": parse_report.model_dump(mode="json")})
             all_blocks = [b for c in chunks for b in c.blocks]
+            logger.info(
+                "解析完成 job=%s 页数=%d 文本块=%d",
+                task.job_id,
+                parse_report.total_pages,
+                len(all_blocks),
+            )
             if not all_blocks:
                 raise RuntimeError("课件中未提取到有效文本块（可能是纯图/扫描件）")
             self.store.save_parsed_blocks(task.document_id, all_blocks, parse_report, job_id=task.job_id, run_token=task.run_token)
@@ -353,20 +391,42 @@ class CourseBuildWorker:
                 llm=self.llm,
                 locator=self.locator,
             )
-            self.store.update_job_progress(task.job_id, status="running", progress_stage="extracting", run_token=task.run_token, diagnostics={"extraction": metrics.model_dump(mode="json"), "active_kps": sum(kp.status == "active" for kp in kps)})
-            if not any(kp.status == "active" for kp in kps):
+            active_kp_count = sum(kp.status == "active" for kp in kps)
+            logger.info(
+                "知识点抽取完成 job=%s 总数=%d 有效=%d",
+                task.job_id,
+                len(kps),
+                active_kp_count,
+            )
+            self.store.update_job_progress(task.job_id, status="running", progress_stage="extracting", run_token=task.run_token, diagnostics={"extraction": metrics.model_dump(mode="json"), "active_kps": active_kp_count})
+            if not active_kp_count:
                 raise RuntimeError("A1 未抽取出可用（exact/normalized）知识点，无法继续出题")
 
             stage = "authoring"
             # 阶段 3：A2 并发批量出题（写事务外执行）
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="authoring", run_token=task.run_token
+                task.job_id, status="running", progress_stage="authoring", run_token=task.run_token,
+                diagnostics={"authoring_progress": {"done": 0, "total": active_kp_count}},
             )
+
+            def _report_authoring_progress(done: int, total: int) -> None:
+                logger.info("建库出题进度 job=%s (%d/%d 个知识点)", task.job_id, done, total)
+                self.store.update_job_progress(
+                    task.job_id,
+                    status="running",
+                    progress_stage="authoring",
+                    run_token=task.run_token,
+                    diagnostics={"authoring_progress": {"done": done, "total": total}},
+                )
+
             questions = self._generate_questions_concurrently(
-                kps, all_blocks, task.questions_per_kp, run_id
+                kps, all_blocks, task.questions_per_kp, run_id,
+                on_progress=_report_authoring_progress,
             )
-            self.store.update_job_progress(task.job_id, status="running", progress_stage="authoring", run_token=task.run_token, diagnostics={"authoring": {"active": sum(q.status == "active" for q in questions), "needs_review": sum(q.status == "needs_review" for q in questions), "candidates": [q.model_dump(mode="json") for q in questions if q.status == "needs_review"]}})
-            if not any(q.status == "active" for q in questions):
+            active_q_count = sum(q.status == "active" for q in questions)
+            needs_review_count = sum(q.status == "needs_review" for q in questions)
+            self.store.update_job_progress(task.job_id, status="running", progress_stage="authoring", run_token=task.run_token, diagnostics={"authoring": {"active": active_q_count, "needs_review": needs_review_count, "candidates": [q.model_dump(mode="json") for q in questions if q.status == "needs_review"]}})
+            if not active_q_count:
                 raise RuntimeError("A2 未生成通过自动校验的可投放题目，请检查课件质量或抽检日志")
 
             stage = "committing"
@@ -381,6 +441,14 @@ class CourseBuildWorker:
                 questions=questions,
                 metrics=metrics,
                 run_token=task.run_token,
+            )
+            logger.info(
+                "建库任务完成 job=%s 耗时=%.2fs 知识点=%d 开放题=%d 待复核=%d",
+                task.job_id,
+                time.monotonic() - t0,
+                len(kps),
+                active_q_count,
+                needs_review_count,
             )
         except StaleBuildRun:
             logger.warning("建库任务 %s 执行代号失效", task.job_id)
@@ -688,12 +756,29 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        )
+
+    from django.conf import settings
+
     with worker_instance_lock():
         worker = build_default_worker()
+        logger.info(
+            "建库 Worker 启动：db=%s 并发=%d 轮询间隔=%.1fs",
+            settings.DATABASES["default"].get("NAME", "default"),
+            worker.max_workers,
+            args.poll_interval,
+        )
         if args.once:
             worker.recover_interrupted_jobs()
-            worker.run_once()
+            did_work = worker.run_once()
+            if not did_work:
+                logger.info("队列暂无待处理建库任务，本次退出。")
         else:
+            logger.info("建库 Worker 已就绪，正在监听新上传的课件（按 Ctrl+C 退出）...")
             worker.run_forever(poll_interval_s=args.poll_interval)
 
 

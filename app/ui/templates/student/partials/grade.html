@@ -1,11 +1,15 @@
 <section class="result-card {% if result.grade.attempt.is_correct %}result-card--correct{% else %}result-card--wrong{% endif %}" aria-live="polite">
   {% if result.grade.attempt.is_correct %}
     <span class="eyebrow">ANSWER CHECKED</span><h2>回答正确</h2>
-    <p>这道题已记录，可以继续练习。</p>
+    <p>这道题已记录，可以继续练习或去已做记录回顾。</p>
+    <div class="action-row" style="margin-top:14px">
+      <a class="button button--sm" href="{% url 'student_practice' class_id %}">下一道未做题 →</a>
+      <a class="button button--secondary button--sm" href="{% url 'student_history' class_id %}">查看已做记录</a>
+    </div>
   {% else %}
     <span class="eyebrow">ANSWER CHECKED</span><h2>回答错误</h2>
-    <p>正确选项：{{ result.grade.correct_answer }}</p>
+    <p>正确选项：<strong>{{ result.grade.correct_answer }}</strong></p>
     {% include "student/partials/followup_form.html" with auto_load=True %}
   {% endif %}
-  {% if result.wrong_item %}<p class="small">错题状态：<span class="badge badge--{{ result.wrong_item.state|lower }}">{{ result.wrong_item.state }}</span></p>{% endif %}
+  {% if result.wrong_item %}<p class="small" style="margin-top:10px">错题状态：<span class="badge badge--{{ result.wrong_item.state|lower }}">{{ result.wrong_item.state }}</span></p>{% endif %}
 </section>

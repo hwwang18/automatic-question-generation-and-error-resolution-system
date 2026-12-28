@@ -2,39 +2,83 @@
 
 {% block title %}登录 · 自动出题—错题消解系统{% endblock %}
 
-{% block content %}
-  <section class="auth-page" aria-labelledby="login-title">
-    <div class="auth-card">
-    <span class="eyebrow">WELCOME BACK</span>
+{% block auth_content %}
+<main id="main-content" class="auth-wrap">
+  <div class="auth-brand">
+    <span class="brand-mark" aria-hidden="true">✦</span>
+    <span>自动出题 · 错题消解系统</span>
+  </div>
+
+  <section class="auth-card" aria-labelledby="login-title">
     <h1 id="login-title">登录系统</h1>
-    <p class="lead">使用预置账号继续学习或管理班级课件。</p>
+    <p class="auth-card__desc">使用课程账号进入教师工作台或学生学习中心</p>
 
     {% if error %}
-      <p class="alert alert--error" role="alert">
-        {{ error }}
-      </p>
+      <p class="alert alert--error" role="alert">{{ error }}</p>
     {% endif %}
 
-    <form method="post" action="/login/">
+    <form id="login-form" method="post" action="/login/">
       {% csrf_token %}
       {% if next %}<input type="hidden" name="next" value="{{ next }}" />{% endif %}
 
-      <div class="field"><label for="username">账号</label>
-      <input id="username" name="username" type="text" value="{{ username }}"
-             autocomplete="username" required autofocus /></div>
+      <div class="field">
+        <label for="username">账号</label>
+        <input id="username" name="username" type="text" value="{{ username }}" autocomplete="username" placeholder="例如 t01 或 s01" required autofocus />
+      </div>
 
-      <div class="field"><label for="password">密码</label>
-      <input id="password" name="password" type="password"
-             autocomplete="current-password" required /></div>
+      <div class="field">
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required />
+      </div>
 
-      <button type="submit">登录并继续</button>
+      <button type="submit">登录并进入工作台 →</button>
     </form>
 
     {% if demo_hint %}
-      <p class="auth-note">
-        演示账号：{{ demo_hint }}
-      </p>
+      <div class="demo-chips" aria-label="演示账号快捷填入">
+        <button type="button" class="demo-chip" onclick="fillDemo('t01','Demo1234!')">教师端 t01</button>
+        <button type="button" class="demo-chip" onclick="fillDemo('s01','Demo1234!')">学生端 s01</button>
+      </div>
+      <p class="auth-note">{{ demo_hint }}</p>
+      <script>
+        function fillDemo(u, p) {
+          document.getElementById('username').value = u;
+          document.getElementById('password').value = p;
+        }
+      </script>
     {% endif %}
-    </div>
   </section>
+</main>
+
+<div class="auth-pillars" aria-label="系统核心特点">
+  <div class="auth-pillar">
+    <div class="auth-pillar__icon" aria-hidden="true">
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+    </div>
+    <div>
+      <strong>课件唯一事实源</strong>
+      <span>题目与讲解均绑定页码与精确原文块</span>
+    </div>
+  </div>
+  <div class="auth-pillar">
+    <div class="auth-pillar__icon" aria-hidden="true">
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+    </div>
+    <div>
+      <strong>确定性判分与校验</strong>
+      <span>自动拦截答案泄露、歧义项与无效引文</span>
+    </div>
+  </div>
+  <div class="auth-pillar">
+    <div class="auth-pillar__icon" aria-hidden="true">
+      <svg class="icon icon--sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+    </div>
+    <div>
+      <strong>四轴变式错题消解</strong>
+      <span>答对合格变式方可消解并追踪复盘</span>
+    </div>
+  </div>
+</div>
+
+<div class="auth-foot">课件驱动的自动出题与错题消解系统 · Python 3.12 · Django 5.2</div>
 {% endblock %}

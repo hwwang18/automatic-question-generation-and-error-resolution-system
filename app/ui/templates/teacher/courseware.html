@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}课件与建库管理 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'teacher_dashboard' %}">教师工作台</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">{{ classroom.name }} · 课件与建库</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'teacher_questions' classroom.class_id %}">进入题库抽检</a>
+{% endblock %}
+
+{% block content %}
+<section class="page">
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">COURSEWARE & BUILD PIPELINE</span>
+      <h1>课件与建库管理</h1>
+      <p class="page-header__desc">{{ classroom.name }} · 统一管理全部已上传 PDF / PPTX 课件，点击题数标签直接钻取对应题库视图。</p>
+    </div>
+  </div>
+
+  <div class="upload-bento">
+    <div class="panel" style="display:flex;align-items:center">
+      <form class="dropzone" style="width:100%"
+            method="post"
+            action="{% url 'teacher_upload_document' classroom.class_id %}"
+            enctype="multipart/form-data">
+        {% csrf_token %}
+        <input id="courseware-upload" class="dropzone__input" type="file" name="file" accept=".pptx,.pdf" required aria-label="上传新课件" />
+        <div class="dropzone__info">
+          <div class="dropzone__icon" aria-hidden="true">
+            <svg class="icon icon--lg" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </div>
+          <div>
+            <div class="dropzone__title">拖拽 PDF / PPTX 课件到此处，或点击选择文件</div>
+            <div class="dropzone__sub">最大 50 MB；重传同名课件自动递增版本号并保留历史数据。</div>
+            <div class="dropzone__file"></div>
+          </div>
+        </div>
+        <button type="submit">上传并建库 →</button>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h2 style="margin-bottom:10px">自动建库质检流水线</h2>
+      <ul class="spec-list">
+        <li><span class="spec-dot">1</span><span>解析文本与页码块，建立字符偏移索引</span></li>
+        <li><span class="spec-dot">2</span><span>A1 抽取知识点并回填精确原文引文</span></li>
+        <li><span class="spec-dot">3</span><span>A2 并发出题，通过 Q2–Q7 校验才开放投放</span></li>
+        <li><span class="spec-dot">4</span><span>未过校验项自动拦截为「待复核」，不流向学生</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="section-title">已上传课件（<span class="tabular">{{ doc_rows|length }}</span> 份）</h2>
+  {% include "teacher/partials/courseware_table.html" %}
+</section>
+{% endblock %}

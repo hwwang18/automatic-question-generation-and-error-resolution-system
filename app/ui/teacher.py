@@ -259,6 +259,7 @@ class TeacherController:
         return template, {
             "classroom": classroom,
             "job": job,
+            "job_progress": _build_progress_info(job),
             "should_poll": job.status in ("queued", "running"),
         }
 
@@ -320,8 +321,12 @@ class TeacherController:
 # Django ORM 适配器与 Web 视图（自动挂载到 /teacher/）
 # ---------------------------------------------------------------------------
 
+from urllib.parse import parse_qs, urlencode
+
 from django.conf import settings
+from django.contrib import messages
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import F, Max
 from django.utils import timezone
@@ -332,13 +337,184 @@ from django.http import (
     HttpResponseBadRequest,
 )
 from django.shortcuts import redirect, render
-from django.urls import path
+from django.urls import path, reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from app.auth.permissions import auth_service, current_account, teacher_required
 from app.core.ids import new_id
 from app.db import models as db
 from app.modules.resolver import review_service
+
+_BUILD_STEPS = (
+    ("queued", "排队"),
+    ("parsing", "解析"),
+    ("extracting", "抽取"),
+    ("authoring", "出题"),
+    ("succeeded", "完成"),
+)
+
+_STAGE_BASE_PERCENT = {
+    "queued": 8,
+    "parsing": 22,
+    "extracting": 48,
+    "authoring": 70,
+    "committing": 95,
+    "succeeded": 100,
+}
+
+_STAGE_LABELS = {
+    "queued": "排队等待建库 Worker 认领",
+    "parsing": "正在解析课件文本与结构",
+    "extracting": "正在抽取知识点并核验原文引文",
+    "authoring": "正在并发生成并校验题目",
+    "committing": "正在写入题库并开放合格题目",
+    "succeeded": "建库完成",
+    "failed": "建库失败",
+    "interrupted": "建库被中断",
+}
+
+
+def _human_file_size(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
+def _build_progress_info(job: BuildJob) -> dict:
+    """计算严格单调递增的建库进度百分比与 5 步阶段条状态（禁止反复横跳）。"""
+    diagnostics = job.diagnostics or {}
+    raw_stage = job.progress_stage or job.status
+    failure_stage = (diagnostics.get("failure") or {}).get("stage")
+
+    effective_stage = raw_stage
+    if job.status == "succeeded":
+        effective_stage = "succeeded"
+    elif job.status in ("failed", "interrupted"):
+        if failure_stage in _STAGE_BASE_PERCENT:
+            effective_stage = failure_stage
+        elif raw_stage in _STAGE_BASE_PERCENT:
+            effective_stage = raw_stage
+        elif diagnostics.get("authoring"):
+            effective_stage = "committing"
+        elif diagnostics.get("authoring_progress") or diagnostics.get("extraction"):
+            effective_stage = "authoring"
+        elif diagnostics.get("parse"):
+            effective_stage = "extracting"
+        else:
+            effective_stage = "parsing"
+
+    percent = _STAGE_BASE_PERCENT.get(effective_stage, 8)
+    stage_label = _STAGE_LABELS.get(job.status if job.status in ("failed", "interrupted", "succeeded") else effective_stage, raw_stage)
+
+    authoring_prog = diagnostics.get("authoring_progress")
+    if (
+        effective_stage == "authoring"
+        and isinstance(authoring_prog, dict)
+        and int(authoring_prog.get("total") or 0) > 0
+    ):
+        done = max(0, int(authoring_prog.get("done") or 0))
+        total = max(1, int(authoring_prog.get("total") or 1))
+        done = min(done, total)
+        percent = 55 + round(35 * done / total)
+        if job.status == "running":
+            stage_label = f"正在出题（{done}/{total} 个知识点）"
+
+    if job.status == "succeeded":
+        percent = 100
+        bar_state = "succeeded"
+    elif job.status == "failed":
+        bar_state = "failed"
+    elif job.status == "interrupted":
+        bar_state = "interrupted"
+    else:
+        bar_state = "running"
+
+    step_keys = [k for k, _ in _BUILD_STEPS]
+    stage_for_step = "authoring" if effective_stage == "committing" else effective_stage
+    active_idx = step_keys.index(stage_for_step) if stage_for_step in step_keys else 0
+
+    steps = []
+    for idx, (key, label) in enumerate(_BUILD_STEPS):
+        if job.status == "succeeded":
+            state = "done"
+        elif job.status in ("failed", "interrupted"):
+            if idx < active_idx:
+                state = "done"
+            elif idx == active_idx:
+                state = "error"
+            else:
+                state = "pending"
+        else:
+            if idx < active_idx:
+                state = "done"
+            elif idx == active_idx:
+                state = "active"
+            else:
+                state = "pending"
+        steps.append({"key": key, "label": label, "state": state})
+
+    return {
+        "percent": max(0, min(100, percent)),
+        "stage_label": stage_label,
+        "bar_state": bar_state,
+        "steps": steps,
+    }
+
+
+def _resolve_kp_doc_id(kp: db.KnowledgePoint) -> str:
+    for src in kp.sources or []:
+        if isinstance(src, dict) and src.get("document_id"):
+            return str(src["document_id"])
+    return ""
+
+
+def _resolve_question_doc_id(q_row: db.Question, kp_doc_map: dict[str, str]) -> str:
+    ev = q_row.evidence or {}
+    if isinstance(ev, dict) and ev.get("document_id"):
+        return str(ev["document_id"])
+    return kp_doc_map.get(q_row.kp_id, "")
+
+
+def _build_doc_question_index(class_id: str) -> dict:
+    docs = list(db.Document.objects.filter(classroom_id=class_id).order_by("-created_at"))
+    doc_map = {d.document_id: d for d in docs}
+
+    kps = list(db.KnowledgePoint.objects.filter(classroom_id=class_id).order_by("kp_id"))
+    kp_title_map: dict[str, str] = {}
+    kp_doc_map: dict[str, str] = {}
+    for kp in kps:
+        kp_title_map[kp.kp_id] = kp.title
+        kp_doc_map[kp.kp_id] = _resolve_kp_doc_id(kp)
+
+    q_rows = list(
+        db.Question.objects.filter(kp__classroom_id=class_id)
+        .select_related("kp")
+        .prefetch_related("options")
+        .order_by("kp_id", "q_id")
+    )
+    q_doc_map: dict[str, str] = {}
+    for q_row in q_rows:
+        q_doc_map[q_row.q_id] = _resolve_question_doc_id(q_row, kp_doc_map)
+
+    return {
+        "docs": docs,
+        "doc_map": doc_map,
+        "kps": kps,
+        "kp_title_map": kp_title_map,
+        "kp_doc_map": kp_doc_map,
+        "q_rows": q_rows,
+        "q_doc_map": q_doc_map,
+    }
+
+
+def _attach_question_meta(q_schema: Question, *, q_doc_id: str, doc_map: dict, kp_title_map: dict, latest_note: str = "") -> None:
+    doc = doc_map.get(q_doc_id)
+    object.__setattr__(q_schema, "doc_id", q_doc_id)
+    object.__setattr__(q_schema, "doc_name", doc.original_name if doc else "未关联课件")
+    object.__setattr__(q_schema, "kp_title", kp_title_map.get(q_schema.kp_id, q_schema.kp_id))
+    object.__setattr__(q_schema, "latest_note", latest_note)
 
 def _job_to_schema(row: db.BuildJob) -> BuildJob:
     return BuildJob(
@@ -484,7 +660,211 @@ def _get_controller() -> TeacherController:
 def dashboard(request):
     account = current_account(request)
     ctx = _get_controller().get_dashboard_context(account)
+    enriched_cards = []
+    totals = {
+        "classes": len(ctx["classes"]),
+        "students": 0,
+        "docs": 0,
+        "active_q": 0,
+        "unreviewed_q": 0,
+        "needs_review_q": 0,
+    }
+    recent_docs = []
+
+    for cls in ctx["classes"]:
+        cid = cls.class_id
+        idx = _build_doc_question_index(cid)
+        doc_count = len(idx["docs"])
+        all_q_ids = [qr.q_id for qr in idx["q_rows"]]
+        approved_ids = set(
+            db.QuestionReview.objects.filter(
+                question_id__in=all_q_ids, decision="approved"
+            ).values_list("question_id", flat=True)
+        ) if all_q_ids else set()
+
+        active_q = sum(1 for qr in idx["q_rows"] if qr.status == "active")
+        unreviewed_q = sum(
+            1 for qr in idx["q_rows"] if qr.status == "active" and qr.q_id not in approved_ids
+        )
+        needs_review_q = sum(1 for qr in idx["q_rows"] if qr.status == "needs_review")
+
+        totals["students"] += len(cls.student_ids)
+        totals["docs"] += doc_count
+        totals["active_q"] += active_q
+        totals["unreviewed_q"] += unreviewed_q
+        totals["needs_review_q"] += needs_review_q
+
+        jobs_by_doc: dict[str, db.BuildJob] = {}
+        doc_ids = [d.document_id for d in idx["docs"]]
+        if doc_ids:
+            for jr in (
+                db.BuildJob.objects.select_related("document")
+                .filter(classroom_id=cid, document_id__in=doc_ids)
+                .order_by("-created_at")
+            ):
+                jobs_by_doc.setdefault(jr.document_id, jr)
+
+        latest_job_row = next(iter(jobs_by_doc.values()), None)
+        latest_job = _job_to_schema(latest_job_row) if latest_job_row else None
+
+        kp_counts: dict[str, int] = {}
+        for did in idx["kp_doc_map"].values():
+            if did:
+                kp_counts[did] = kp_counts.get(did, 0) + 1
+        q_counts: dict[str, dict[str, int]] = {}
+        for qr in idx["q_rows"]:
+            did = idx["q_doc_map"].get(qr.q_id, "")
+            if not did:
+                continue
+            b = q_counts.setdefault(did, {"active": 0, "needs_review": 0, "rejected": 0})
+            if qr.status in b:
+                b[qr.status] += 1
+
+        for d in idx["docs"][:6]:
+            jr = jobs_by_doc.get(d.document_id)
+            js = _job_to_schema(jr) if jr else None
+            cnt = q_counts.get(d.document_id, {"active": 0, "needs_review": 0, "rejected": 0})
+            recent_docs.append({
+                "doc": d,
+                "cls": cls,
+                "size_label": _human_file_size(d.file_size),
+                "job": js,
+                "progress": _build_progress_info(js) if js else None,
+                "kp_count": kp_counts.get(d.document_id, 0),
+                "active_q": cnt["active"],
+                "needs_review_q": cnt["needs_review"],
+            })
+
+        enriched_cards.append({
+            "cls": cls,
+            "doc_count": doc_count,
+            "active_q_count": active_q,
+            "unreviewed_q_count": unreviewed_q,
+            "needs_review_count": needs_review_q,
+            "total_q_count": len(idx["q_rows"]),
+            "latest_job": latest_job,
+            "latest_job_progress": _build_progress_info(latest_job) if latest_job else None,
+        })
+
+    recent_docs.sort(key=lambda r: r["doc"].created_at, reverse=True)
+    ctx["class_cards"] = enriched_cards
+    ctx["primary_card"] = enriched_cards[0] if enriched_cards else None
+    ctx["recent_docs"] = recent_docs[:6]
+    ctx["totals"] = totals
     return render(request, "teacher/dashboard.html", ctx)
+
+
+@teacher_required
+@require_GET
+def courseware(request, class_id: str):
+    account = current_account(request)
+    classroom = auth_service.get_authorized_class(account, class_id)
+    idx = _build_doc_question_index(class_id)
+    docs = idx["docs"]
+    doc_ids = [d.document_id for d in docs]
+
+    jobs_by_doc: dict[str, db.BuildJob] = {}
+    if doc_ids:
+        for jr in (
+            db.BuildJob.objects.select_related("document")
+            .filter(classroom_id=class_id, document_id__in=doc_ids)
+            .order_by("-created_at")
+        ):
+            jobs_by_doc.setdefault(jr.document_id, jr)
+
+    kp_counts: dict[str, int] = {}
+    for did in idx["kp_doc_map"].values():
+        if did:
+            kp_counts[did] = kp_counts.get(did, 0) + 1
+
+    q_counts: dict[str, dict[str, int]] = {}
+    for qr in idx["q_rows"]:
+        did = idx["q_doc_map"].get(qr.q_id, "")
+        if not did:
+            continue
+        bucket = q_counts.setdefault(did, {"active": 0, "needs_review": 0, "rejected": 0, "total": 0})
+        bucket["total"] += 1
+        if qr.status in bucket:
+            bucket[qr.status] += 1
+
+    doc_rows = []
+    has_active_jobs = False
+    for doc in docs:
+        jr = jobs_by_doc.get(doc.document_id)
+        job_schema = _job_to_schema(jr) if jr else None
+        progress = _build_progress_info(job_schema) if job_schema else None
+        if job_schema and job_schema.status in ("queued", "running"):
+            has_active_jobs = True
+        counts = q_counts.get(doc.document_id, {"active": 0, "needs_review": 0, "rejected": 0, "total": 0})
+        doc_rows.append({
+            "doc": doc,
+            "size_label": _human_file_size(doc.file_size),
+            "job": job_schema,
+            "progress": progress,
+            "kp_count": kp_counts.get(doc.document_id, 0),
+            "active_q": counts["active"],
+            "needs_review_q": counts["needs_review"],
+            "rejected_q": counts["rejected"],
+            "total_q": counts["total"],
+        })
+
+    ctx = {
+        "classroom": classroom,
+        "doc_rows": doc_rows,
+        "has_active_jobs": has_active_jobs,
+    }
+    if is_htmx_request(dict(request.headers)) and request.GET.get("partial") == "1":
+        return render(request, "teacher/partials/courseware_table.html", ctx)
+    return render(request, "teacher/courseware.html", ctx)
+
+
+@teacher_required
+@require_POST
+def deactivate_document(request, class_id: str, document_id: str):
+    account = current_account(request)
+    auth_service.get_authorized_class(account, class_id)
+    doc = db.Document.objects.filter(pk=document_id, classroom_id=class_id).first()
+    if doc is None:
+        raise Http404("课件不存在或无访问权限")
+
+    with transaction.atomic():
+        kps = db.KnowledgePoint.objects.filter(classroom_id=class_id)
+        kp_doc_map = {kp.kp_id: _resolve_kp_doc_id(kp) for kp in kps}
+        active_rows = list(
+            db.Question.objects.filter(
+                kp__classroom_id=class_id, status=db.QuestionStatus.ACTIVE
+            )
+        )
+        target_ids = [
+            qr.q_id for qr in active_rows if _resolve_question_doc_id(qr, kp_doc_map) == document_id
+        ]
+        if target_ids:
+            db.Question.objects.filter(pk__in=target_ids).update(
+                status=db.QuestionStatus.REJECTED,
+                updated_at=timezone.now(),
+            )
+            db.VariantAssignment.objects.filter(
+                question_id__in=target_ids, consumed=False
+            ).update(revoked=True)
+            db.QuestionReview.objects.bulk_create(
+                [
+                    db.QuestionReview(
+                        question_id=qid,
+                        reviewer_id=account.user_id,
+                        decision="rejected",
+                        note=f"批量停用课件：{doc.original_name}",
+                    )
+                    for qid in target_ids
+                ]
+            )
+    if target_ids:
+        messages.success(
+            request,
+            f"已停用课件「{doc.original_name}」下的 {len(target_ids)} 道已开放题目（历史作答已保留）。",
+        )
+    else:
+        messages.info(request, f"课件「{doc.original_name}」下当前没有需要停用的已开放题目。")
+    return redirect("teacher_courseware", class_id=class_id)
 
 @teacher_required
 @require_POST
@@ -553,6 +933,7 @@ def retry_job(request, class_id: str, job_id: str):
 def questions(request, class_id: str):
     account = current_account(request)
     ctx = _get_controller().get_questions_context(account, class_id)
+    idx = _build_doc_question_index(class_id)
     review_rows = (
         db.QuestionReview.objects.filter(question__kp__classroom_id=class_id)
         .order_by("created_at", "id")
@@ -560,18 +941,169 @@ def questions(request, class_id: str):
     )
     approved_ids: set[str] = set()
     review_notes: dict[str, str] = {}
-    active_ids = {q.q_id for q in ctx["questions"] if q.status == "active"}
+    all_questions = ctx["questions"]
+    active_ids = {q.q_id for q in all_questions if q.status == "active"}
     for q_id, decision, note in review_rows:
         if decision == "approved" and q_id in active_ids:
             approved_ids.add(q_id)
         if note:
             review_notes[q_id] = note
-    ctx["approved_ids"] = approved_ids
-    ctx["review_notes"] = review_notes
-    for q in ctx["questions"]:
-        q_note = review_notes.get(q.q_id, "")
-        object.__setattr__(q, "latest_note", q_note)
+
+    for q in all_questions:
+        _attach_question_meta(
+            q,
+            q_doc_id=idx["q_doc_map"].get(q.q_id, ""),
+            doc_map=idx["doc_map"],
+            kp_title_map=idx["kp_title_map"],
+            latest_note=review_notes.get(q.q_id, ""),
+        )
+
+    summary = {
+        "all": len(all_questions),
+        "active": sum(1 for q in all_questions if q.status == "active"),
+        "approved": sum(1 for q in all_questions if q.status == "active" and q.q_id in approved_ids),
+        "unreviewed": sum(1 for q in all_questions if q.status == "active" and q.q_id not in approved_ids),
+        "needs_review": sum(1 for q in all_questions if q.status == "needs_review"),
+        "rejected": sum(1 for q in all_questions if q.status == "rejected"),
+        "variant": sum(1 for q in all_questions if q.variant_of),
+    }
+
+    filter_doc = request.GET.get("doc", "").strip()
+    filter_kp = request.GET.get("kp", "").strip()
+    filter_status = request.GET.get("status", "all").strip() or "all"
+    filter_kind = request.GET.get("kind", "all").strip() or "all"
+    filter_query = request.GET.get("q", "").strip()
+
+    filtered = list(all_questions)
+    if filter_doc:
+        filtered = [q for q in filtered if getattr(q, "doc_id", "") == filter_doc]
+    if filter_kp:
+        filtered = [q for q in filtered if q.kp_id == filter_kp]
+    if filter_status == "active":
+        filtered = [q for q in filtered if q.status == "active"]
+    elif filter_status == "approved":
+        filtered = [q for q in filtered if q.status == "active" and q.q_id in approved_ids]
+    elif filter_status == "unreviewed":
+        filtered = [q for q in filtered if q.status == "active" and q.q_id not in approved_ids]
+    elif filter_status in ("needs_review", "rejected"):
+        filtered = [q for q in filtered if q.status == filter_status]
+    if filter_kind == "base":
+        filtered = [q for q in filtered if not q.variant_of]
+    elif filter_kind == "variant":
+        filtered = [q for q in filtered if bool(q.variant_of)]
+    if filter_query:
+        kw = filter_query.lower()
+        filtered = [
+            q for q in filtered
+            if kw in q.stem.lower()
+            or kw in getattr(q, "kp_title", "").lower()
+            or kw in q.q_id.lower()
+            or kw in getattr(q, "doc_name", "").lower()
+        ]
+
+    view_mode = request.GET.get("view", "cards").strip()
+    if view_mode not in ("cards", "table"):
+        view_mode = "cards"
+
+    paginator = Paginator(filtered, 20)
+    page_obj = paginator.get_page(request.GET.get("page", "1"))
+    page_questions = list(page_obj.object_list)
+
+    batch_approve_ids = [
+        q.q_id for q in filtered if q.status == "active" and q.q_id not in approved_ids
+    ]
+    page_batch_approve_ids = [
+        q.q_id for q in page_questions if q.status == "active" and q.q_id not in approved_ids
+    ]
+
+    keep_params = {}
+    for k, v in (
+        ("doc", filter_doc),
+        ("kp", filter_kp),
+        ("status", filter_status if filter_status != "all" else ""),
+        ("kind", filter_kind if filter_kind != "all" else ""),
+        ("q", filter_query),
+        ("view", view_mode if view_mode != "cards" else ""),
+    ):
+        if v:
+            keep_params[k] = v
+
+    view_params = {k: v for k, v in keep_params.items() if k != "view"}
+
+    ctx.update({
+        "questions": page_questions,
+        "page_obj": page_obj,
+        "paginator": paginator,
+        "total_filtered": len(filtered),
+        "view_mode": view_mode,
+        "approved_ids": approved_ids,
+        "review_notes": review_notes,
+        "summary": summary,
+        "docs": idx["docs"],
+        "kps": idx["kps"],
+        "filter_doc": filter_doc,
+        "filter_kp": filter_kp,
+        "filter_status": filter_status,
+        "filter_kind": filter_kind,
+        "filter_query": filter_query,
+        "batch_approve_ids": batch_approve_ids,
+        "page_batch_approve_ids": page_batch_approve_ids,
+        "current_query": urlencode(keep_params),
+        "base_query": urlencode(keep_params),
+        "view_query": urlencode(view_params),
+        "has_active_filters": bool(view_params),
+    })
     return render(request, "teacher/questions.html", ctx)
+
+
+@teacher_required
+@require_POST
+def batch_approve_questions(request, class_id: str):
+    account = current_account(request)
+    auth_service.get_authorized_class(account, class_id)
+    raw_ids = [qid.strip() for qid in request.POST.getlist("q_ids") if qid.strip()]
+    note = request.POST.get("note", "").strip()[:1000] or "批量抽检合格"
+    target_ids: list[str] = []
+    if raw_ids:
+        with transaction.atomic():
+            # 严守红线：仅允许批量通过 status='active' 的已开放题，绝不放行待复核或已退回题
+            target_ids = list(
+                db.Question.objects.filter(
+                    pk__in=raw_ids,
+                    kp__classroom_id=class_id,
+                    status=db.QuestionStatus.ACTIVE,
+                ).values_list("q_id", flat=True)
+            )
+            if target_ids:
+                db.QuestionReview.objects.bulk_create(
+                    [
+                        db.QuestionReview(
+                            question_id=qid,
+                            reviewer_id=account.user_id,
+                            decision="approved",
+                            note=note,
+                        )
+                        for qid in target_ids
+                    ]
+                )
+    if target_ids:
+        messages.success(request, f"已批量标记 {len(target_ids)} 道已开放题目为抽检合格。")
+    else:
+        messages.info(request, "没有可批量通过的已开放题目（待复核与已退回题目已自动忽略）。")
+
+    return_query = request.POST.get("return_query", "").strip()
+    base_url = reverse("teacher_questions", args=[class_id])
+    if return_query:
+        parsed = parse_qs(return_query, keep_blank_values=False)
+        safe_params = {
+            k: parsed[k][0]
+            for k in ("doc", "kp", "status", "kind", "q", "view")
+            if k in parsed and parsed[k]
+        }
+        if safe_params:
+            return redirect(f"{base_url}?{urlencode(safe_params)}")
+    return redirect(base_url)
+
 
 @teacher_required
 @require_POST
@@ -593,8 +1125,21 @@ def review_question(request, class_id: str, q_id: str):
         raise Http404(str(exc)) from exc
     except ValueError as exc:
         return HttpResponse(str(exc), status=409)
+    q_row = db.Question.objects.select_related("kp").filter(pk=q_id, kp__classroom_id=class_id).first()
+    if q_row is not None:
+        kp_doc_id = _resolve_kp_doc_id(q_row.kp)
+        doc_id = _resolve_question_doc_id(q_row, {q_row.kp_id: kp_doc_id})
+        doc = db.Document.objects.filter(pk=doc_id, classroom_id=class_id).first() if doc_id else None
+        _attach_question_meta(
+            ctx["q"],
+            q_doc_id=doc_id,
+            doc_map={doc_id: doc} if doc else {},
+            kp_title_map={q_row.kp_id: q_row.kp.title},
+            latest_note=note,
+        )
+    else:
+        object.__setattr__(ctx["q"], "latest_note", note)
     ctx["saved_note"] = note
-    object.__setattr__(ctx["q"], "latest_note", note)
     if is_htmx_request(dict(request.headers)):
         return render(request, template, ctx)
     return redirect("teacher_questions", class_id=class_id)
@@ -609,6 +1154,11 @@ def class_report(request, class_id: str):
 urlpatterns = [
     path("", dashboard, name="teacher_dashboard"),
     path(
+        "classes/<str:class_id>/courseware/",
+        courseware,
+        name="teacher_courseware",
+    ),
+    path(
         "classes/<str:class_id>/documents/",
         upload_document,
         name="teacher_upload_document",
@@ -617,6 +1167,11 @@ urlpatterns = [
         "classes/<str:class_id>/documents/<str:document_id>/",
         download_document,
         name="teacher_download_document",
+    ),
+    path(
+        "classes/<str:class_id>/documents/<str:document_id>/deactivate/",
+        deactivate_document,
+        name="teacher_deactivate_document",
     ),
     path(
         "classes/<str:class_id>/jobs/<str:job_id>/",
@@ -632,6 +1187,11 @@ urlpatterns = [
         "classes/<str:class_id>/questions/",
         questions,
         name="teacher_questions",
+    ),
+    path(
+        "classes/<str:class_id>/questions/batch-approve/",
+        batch_approve_questions,
+        name="teacher_batch_approve_questions",
     ),
     path(
         "classes/<str:class_id>/questions/<str:q_id>/review/",

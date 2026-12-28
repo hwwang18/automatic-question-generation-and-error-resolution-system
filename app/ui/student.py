@@ -1,14 +1,17 @@
-"""学生端：练习、即时反馈、错题本和复盘。"""
+"""学生端：班级总览、练习工作区（可随时切题答题卡）、即时反馈、已做记录、错题本和复盘。"""
 
 from __future__ import annotations
 
 import uuid
 import time
 
+from urllib.parse import urlencode
+
+from django.core.paginator import Paginator
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.db.models import F
 from django.shortcuts import redirect, render
-from django.urls import path
+from django.urls import path, reverse
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from app.auth.permissions import auth_service, current_account, student_required
@@ -19,13 +22,332 @@ from app.core.schemas import StudentQuestionView, PolicyConfig
 from app.db import models as db
 from app.modules.resolver import review_service, ReviewConflict
 
+_WRONG_STATE_LABELS = {
+    "PENDING": "待练变式",
+    "OPEN": "待消解",
+    "RETRYING": "练习中",
+    "STUBBORN": "顽固错题",
+    "BLOCKED": "变式暂不可用",
+    "RESOLVED": "已消解",
+}
+
+
+def _is_student_ready(evidence: object) -> bool:
+    return isinstance(evidence, dict) and evidence.get("match") in ("exact", "normalized")
+
+
+def _resolve_doc_id(kp: db.KnowledgePoint, evidence: object = None) -> str:
+    if isinstance(evidence, dict) and evidence.get("document_id"):
+        return str(evidence["document_id"])
+    for src in kp.sources or []:
+        if isinstance(src, dict) and src.get("document_id"):
+            return str(src["document_id"])
+    return ""
+
+
+def _doc_name_map(class_id: str) -> dict[str, str]:
+    return dict(
+        db.Document.objects.filter(classroom_id=class_id).values_list(
+            "document_id", "original_name"
+        )
+    )
+
+
+def _build_student_question_rail(
+    student_id: str, class_id: str, current_q_id: str | None = None
+) -> dict:
+    """组装学生答题卡（严格安全投影：不含答案、错因、引文与原文摘录）。"""
+    doc_names = _doc_name_map(class_id)
+    base_questions = list(
+        db.Question.objects.filter(
+            kp__classroom_id=class_id, status="active", variant_of__isnull=True
+        )
+        .select_related("kp")
+        .order_by("kp_id", "q_id")
+    )
+    base_questions = [q for q in base_questions if _is_student_ready(q.evidence)]
+
+    latest_attempts: dict[str, tuple[str, bool]] = {}
+    for att_id, q_id, is_correct in (
+        db.Attempt.objects.filter(student_id=student_id, classroom_id=class_id)
+        .order_by("-created_at", "-pk")
+        .values_list("attempt_id", "question_id", "is_correct")
+    ):
+        latest_attempts.setdefault(q_id, (att_id, is_correct))
+
+    open_variants = list(
+        db.VariantAssignment.objects.filter(
+            wrong__student_id=student_id,
+            wrong__classroom_id=class_id,
+            cycle_no=F("wrong__cycle_no"),
+            consumed=False,
+            revoked=False,
+            question__status="active",
+        )
+        .select_related("question__kp", "wrong")
+        .order_by("created_at", "pk")
+    )
+
+    items: list[dict] = []
+    todo_urls: list[tuple[str, str]] = []
+    variant_todo_count = 0
+    doc_counts: dict[str, int] = {}
+
+    for va in open_variants:
+        vq = va.question
+        if not _is_student_ready(vq.evidence):
+            continue
+        variant_todo_count += 1
+        doc_id = _resolve_doc_id(vq.kp, vq.evidence)
+        if doc_id:
+            doc_counts[doc_id] = doc_counts.get(doc_id, 0) + 1
+        q_url = reverse("student_question", args=[class_id, vq.q_id])
+        items.append({
+            "number": f"变{variant_todo_count}",
+            "q_id": vq.q_id,
+            "kp_title": vq.kp.title,
+            "doc_id": doc_id,
+            "doc_name": doc_names.get(doc_id, ""),
+            "state": "todo",
+            "is_variant": True,
+            "is_current": vq.q_id == current_q_id,
+            "url": q_url,
+        })
+        todo_urls.append((vq.q_id, q_url))
+
+    done_count_all = 0
+    for idx, q in enumerate(base_questions, 1):
+        doc_id = _resolve_doc_id(q.kp, q.evidence)
+        if doc_id:
+            doc_counts[doc_id] = doc_counts.get(doc_id, 0) + 1
+        att_info = latest_attempts.get(q.q_id)
+        if att_info is None:
+            state = "todo"
+            q_url = reverse("student_question", args=[class_id, q.q_id])
+            todo_urls.append((q.q_id, q_url))
+        else:
+            att_id, is_correct = att_info
+            state = "correct" if is_correct else "wrong"
+            done_count_all += 1
+            q_url = f"{reverse('student_history', args=[class_id])}#attempt-{att_id}"
+
+        items.append({
+            "number": f"{idx:02d}",
+            "q_id": q.q_id,
+            "kp_title": q.kp.title,
+            "doc_id": doc_id,
+            "doc_name": doc_names.get(doc_id, ""),
+            "state": state,
+            "is_variant": False,
+            "is_current": q.q_id == current_q_id,
+            "url": q_url,
+        })
+
+    rail_docs = [
+        {"doc_id": did, "doc_name": doc_names.get(did, did), "count": cnt}
+        for did, cnt in doc_counts.items()
+    ]
+    base_total = len(base_questions)
+    done_pct = round(100 * done_count_all / base_total) if base_total else 0
+
+    prev_todo_url = None
+    next_todo_url = None
+    if len(todo_urls) > 1:
+        ids = [qid for qid, _ in todo_urls]
+        if current_q_id in ids:
+            pos = ids.index(current_q_id)
+            prev_todo_url = todo_urls[(pos - 1) % len(todo_urls)][1]
+            next_todo_url = todo_urls[(pos + 1) % len(todo_urls)][1]
+        else:
+            next_todo_url = todo_urls[0][1]
+    elif len(todo_urls) == 1 and todo_urls[0][0] != current_q_id:
+        next_todo_url = todo_urls[0][1]
+
+    variant_items = [it for it in items if it["is_variant"]]
+    base_items = [it for it in items if not it["is_variant"]]
+
+    return {
+        "items": items,
+        "variant_items": variant_items,
+        "base_items": base_items,
+        "rail_docs": rail_docs,
+        "base_total": base_total,
+        "done_pct": done_pct,
+        "total_count": len(items),
+        "todo_count": len(todo_urls),
+        "done_count_all": done_count_all,
+        "variant_todo_count": variant_todo_count,
+        "prev_todo_url": prev_todo_url,
+        "next_todo_url": next_todo_url,
+    }
+
+
+def _build_courseware_practice_groups(class_id: str, rail: dict) -> list[dict]:
+    """按课件聚合练习入口：每个课件仅提供 1 个直达其首道未做题的主入口（严禁泄露题干/答案/引文）。"""
+    docs = list(db.Document.objects.filter(classroom_id=class_id).order_by("-created_at"))
+    doc_map = {d.document_id: d for d in docs}
+    order_ids: list[str] = []
+    buckets: dict[str, dict] = {}
+
+    def _ensure_bucket(doc_id: str) -> dict:
+        if doc_id not in buckets:
+            order_ids.append(doc_id)
+            doc = doc_map.get(doc_id)
+            buckets[doc_id] = {
+                "doc_id": doc_id,
+                "doc_name": doc.original_name if doc else "其他课程题目",
+                "file_type": doc.file_type if doc else "",
+                "page_count": doc.page_count if doc else 0,
+                "version": doc.version if doc else 0,
+                "total_count": 0,
+                "done_count": 0,
+                "correct_count": 0,
+                "wrong_count": 0,
+                "todo_count": 0,
+                "first_todo_url": None,
+                "variant_todo_count": 0,
+                "first_variant_url": None,
+            }
+        return buckets[doc_id]
+
+    for doc in docs:
+        _ensure_bucket(doc.document_id)
+
+    for item in rail.get("base_items", []):
+        did = item.get("doc_id") or ""
+        b = _ensure_bucket(did)
+        b["total_count"] += 1
+        state = item.get("state")
+        if state == "todo":
+            b["todo_count"] += 1
+            if b["first_todo_url"] is None:
+                b["first_todo_url"] = f"{item['url']}?doc={did}" if did else item["url"]
+        elif state == "correct":
+            b["done_count"] += 1
+            b["correct_count"] += 1
+        elif state == "wrong":
+            b["done_count"] += 1
+            b["wrong_count"] += 1
+
+    for vitem in rail.get("variant_items", []):
+        did = vitem.get("doc_id") or ""
+        b = _ensure_bucket(did)
+        b["variant_todo_count"] += 1
+        if b["first_variant_url"] is None:
+            b["first_variant_url"] = f"{vitem['url']}?doc={did}" if did else vitem["url"]
+
+    history_base = reverse("student_history", args=[class_id])
+    groups = []
+    for did in order_ids:
+        b = buckets[did]
+        if b["total_count"] == 0 and b["variant_todo_count"] == 0:
+            continue
+        b["done_pct"] = round(100 * b["done_count"] / b["total_count"]) if b["total_count"] else 0
+        b["history_url"] = f"{history_base}?doc={did}" if did else history_base
+        groups.append(b)
+    return groups
+
 
 @student_required
 @require_GET
 def dashboard(request):
     account = current_account(request)
-    classes = db.Classroom.objects.filter(memberships__student_id=account.user_id)
-    return render(request, "student/dashboard.html", {"classes": classes})
+    classes = list(
+        db.Classroom.objects.filter(memberships__student_id=account.user_id)
+        .distinct()
+        .order_by("class_id")
+    )
+    cards = []
+    primary_rail = None
+    for classroom in classes:
+        rail = _build_student_question_rail(account.user_id, classroom.pk)
+        if primary_rail is None:
+            primary_rail = rail
+        wrong_qs = db.WrongItem.objects.filter(
+            student_id=account.user_id, classroom_id=classroom.pk
+        )
+        cards.append({
+            "classroom": classroom,
+            "todo_count": rail["todo_count"],
+            "done_count_all": rail["done_count_all"],
+            "base_total": rail["base_total"],
+            "done_pct": rail["done_pct"],
+            "history_count": db.Attempt.objects.filter(
+                student_id=account.user_id, classroom_id=classroom.pk
+            ).count(),
+            "wrong_open_count": wrong_qs.exclude(state="RESOLVED").count(),
+            "resolved_count": wrong_qs.filter(state="RESOLVED").count(),
+        })
+
+    primary_card = cards[0] if cards else None
+    courseware_groups = (
+        _build_courseware_practice_groups(primary_card["classroom"].pk, primary_rail)
+        if primary_card and primary_rail
+        else []
+    )
+    recent_wrong = []
+    done = 0
+    limit = PolicyConfig().session_max_questions
+    resolved_count = 0
+    if primary_card is not None:
+        cid = primary_card["classroom"].pk
+        done = session_count(account.user_id, cid)
+        resolved_count = primary_card["resolved_count"]
+        recent_wrong = list(
+            db.WrongItem.objects.filter(student_id=account.user_id, classroom_id=cid)
+            .exclude(state="RESOLVED")
+            .select_related("kp")
+            .order_by("-last_event_at")[:4]
+        )
+        for item in recent_wrong:
+            item.state_label = _WRONG_STATE_LABELS.get(item.state, item.state)
+
+    return render(request, "student/dashboard.html", {
+        "classes": classes,
+        "class_cards": cards,
+        "primary_card": primary_card,
+        "primary_rail": primary_rail,
+        "courseware_groups": courseware_groups,
+        "recent_wrong": recent_wrong,
+        "done": done,
+        "limit": limit,
+        "resolved_count": resolved_count,
+    })
+
+
+@student_required
+@require_GET
+def class_home(request, class_id):
+    account = current_account(request)
+    classroom = auth_service.get_authorized_class(account, class_id)
+    rail = _build_student_question_rail(account.user_id, class_id)
+    done = session_count(account.user_id, class_id)
+    limit = PolicyConfig().session_max_questions
+    wrong_qs = db.WrongItem.objects.filter(student_id=account.user_id, classroom_id=class_id)
+    wrong_open = wrong_qs.exclude(state="RESOLVED").count()
+    resolved_count = wrong_qs.filter(state="RESOLVED").count()
+    history_count = db.Attempt.objects.filter(
+        student_id=account.user_id, classroom_id=class_id
+    ).count()
+    courseware_groups = _build_courseware_practice_groups(class_id, rail)
+    recent_wrong = list(
+        wrong_qs.exclude(state="RESOLVED")
+        .select_related("kp")
+        .order_by("-last_event_at")[:5]
+    )
+    for item in recent_wrong:
+        item.state_label = _WRONG_STATE_LABELS.get(item.state, item.state)
+    return render(request, "student/class_home.html", {
+        "classroom": classroom,
+        "rail": rail,
+        "courseware_groups": courseware_groups,
+        "recent_wrong": recent_wrong,
+        "done": done,
+        "limit": limit,
+        "wrong_open": wrong_open,
+        "resolved_count": resolved_count,
+        "history_count": history_count,
+    })
 
 
 @student_required
@@ -41,8 +363,14 @@ def practice(request, class_id):
     if question is None:
         has_questions = db.Question.objects.filter(kp__classroom_id=class_id,
             status="active", variant_of__isnull=True).exists()
-        return render(request, "student/practice.html",
-                      {"classroom": classroom, "completed": has_questions})
+        rail = _build_student_question_rail(account.user_id, class_id)
+        return render(request, "student/practice.html", {
+            "classroom": classroom,
+            "completed": has_questions,
+            "rail": rail,
+            "done": session_count(account.user_id, class_id),
+            "limit": PolicyConfig().session_max_questions,
+        })
     return redirect("student_question", class_id=class_id, q_id=question.pk)
 
 
@@ -65,9 +393,23 @@ def question(request, class_id, q_id):
     if session_count(account.user_id, class_id) >= PolicyConfig().session_max_questions:
         return redirect("student_review", class_id=class_id)
     safe = StudentQuestionView.from_question(full, assignment_id)
+    q_row = db.Question.objects.select_related("kp").filter(pk=q_id).first()
+    doc_names = _doc_name_map(class_id)
+    current_kp_title = q_row.kp.title if q_row else ""
+    current_doc_name = (
+        doc_names.get(_resolve_doc_id(q_row.kp, q_row.evidence), "") if q_row else ""
+    )
+    rail = _build_student_question_rail(account.user_id, class_id, current_q_id=q_id)
     return render(request, "student/practice.html", {
-        "classroom": classroom, "question": safe,
+        "classroom": classroom,
+        "question": safe,
         "attempt_id": uuid.uuid4().hex,
+        "rail": rail,
+        "active_doc_filter": request.GET.get("doc", "").strip(),
+        "current_kp_title": current_kp_title,
+        "current_doc_name": current_doc_name,
+        "done": session_count(account.user_id, class_id),
+        "limit": PolicyConfig().session_max_questions,
     })
 
 
@@ -121,13 +463,139 @@ def followup(request, class_id, attempt_id):
 
 @student_required
 @require_GET
+def history(request, class_id):
+    """已做题目记录页：仅展示当前学生本人已提交的作答（含正确答案、解析与课件引文）。"""
+    account = current_account(request)
+    classroom = auth_service.get_authorized_class(account, class_id)
+    doc_names = _doc_name_map(class_id)
+    docs = list(db.Document.objects.filter(classroom_id=class_id).order_by("-created_at"))
+    kps = list(db.KnowledgePoint.objects.filter(classroom_id=class_id).order_by("kp_id"))
+    wrong_by_kp = {
+        w.kp_id: w
+        for w in db.WrongItem.objects.filter(student_id=account.user_id, classroom_id=class_id)
+    }
+
+    attempts = list(
+        db.Attempt.objects.filter(student_id=account.user_id, classroom_id=class_id)
+        .select_related("question__kp", "feedback")
+        .prefetch_related("question__options")
+        .order_by("-created_at", "-pk")
+    )
+
+    summary = {
+        "all": len(attempts),
+        "correct": sum(1 for a in attempts if a.is_correct),
+        "wrong": sum(1 for a in attempts if not a.is_correct),
+    }
+
+    filter_result = request.GET.get("result", "all").strip() or "all"
+    filter_doc = request.GET.get("doc", "").strip()
+    filter_kp = request.GET.get("kp", "").strip()
+
+    records = []
+    for att in attempts:
+        q = att.question
+        doc_id = _resolve_doc_id(q.kp, q.evidence)
+        if filter_result == "correct" and not att.is_correct:
+            continue
+        if filter_result == "wrong" and att.is_correct:
+            continue
+        if filter_doc and doc_id != filter_doc:
+            continue
+        if filter_kp and q.kp_id != filter_kp:
+            continue
+        opt_map = {opt.option_id: opt.text for opt in q.options.all()}
+        fb = getattr(att, "feedback", None)
+        wrong_item = wrong_by_kp.get(q.kp_id)
+        records.append({
+            "attempt_id": att.attempt_id,
+            "q_id": q.q_id,
+            "stem": q.stem,
+            "kp_id": q.kp_id,
+            "kp_title": q.kp.title,
+            "doc_id": doc_id,
+            "doc_name": doc_names.get(doc_id, ""),
+            "is_variant": bool(q.variant_of_id),
+            "selected_option": att.answer,
+            "selected_text": opt_map.get(att.answer, ""),
+            "is_correct": att.is_correct,
+            "correct_answer": q.answer,
+            "correct_text": opt_map.get(q.answer, ""),
+            "latency_s": round(att.latency_s, 1),
+            "created_at": att.created_at,
+            "feedback": fb,
+            "wrong_item": wrong_item,
+            "wrong_state_label": (
+                _WRONG_STATE_LABELS.get(wrong_item.state, wrong_item.state)
+                if wrong_item
+                else ""
+            ),
+        })
+
+    paginator = Paginator(records, 20)
+    page_obj = paginator.get_page(request.GET.get("page", "1"))
+    keep_params = {}
+    for k, v in (
+        ("result", filter_result if filter_result != "all" else ""),
+        ("doc", filter_doc),
+        ("kp", filter_kp),
+    ):
+        if v:
+            keep_params[k] = v
+
+    return render(request, "student/history.html", {
+        "classroom": classroom,
+        "records": list(page_obj.object_list),
+        "page_obj": page_obj,
+        "paginator": paginator,
+        "total_filtered": len(records),
+        "base_query": urlencode(keep_params),
+        "summary": summary,
+        "docs": docs,
+        "kps": kps,
+        "filter_result": filter_result,
+        "filter_doc": filter_doc,
+        "filter_kp": filter_kp,
+        "has_active_filters": bool(keep_params),
+    })
+
+
+@student_required
+@require_GET
 def wrong_book(request, class_id):
     account = current_account(request)
     classroom = auth_service.get_authorized_class(account, class_id)
-    rows = list(db.WrongItem.objects.filter(student_id=account.user_id,
+    doc_names = _doc_name_map(class_id)
+    all_rows = list(db.WrongItem.objects.filter(student_id=account.user_id,
         classroom_id=class_id).select_related("kp").order_by("-last_event_at"))
-    return render(request, "student/wrong_book.html",
-                  {"classroom": classroom, "items": rows})
+
+    summary = {
+        "all": len(all_rows),
+        "open": sum(1 for r in all_rows if r.state in ("OPEN", "PENDING", "RETRYING", "BLOCKED")),
+        "stubborn": sum(1 for r in all_rows if r.state == "STUBBORN"),
+        "resolved": sum(1 for r in all_rows if r.state == "RESOLVED"),
+    }
+
+    filter_state = request.GET.get("state", "all").strip() or "all"
+    rows = []
+    for item in all_rows:
+        if filter_state == "open" and item.state not in ("OPEN", "PENDING", "RETRYING", "BLOCKED"):
+            continue
+        if filter_state == "stubborn" and item.state != "STUBBORN":
+            continue
+        if filter_state == "resolved" and item.state != "RESOLVED":
+            continue
+        doc_id = _resolve_doc_id(item.kp)
+        item.doc_name = doc_names.get(doc_id, "")
+        item.state_label = _WRONG_STATE_LABELS.get(item.state, item.state)
+        rows.append(item)
+
+    return render(request, "student/wrong_book.html", {
+        "classroom": classroom,
+        "items": rows,
+        "summary": summary,
+        "filter_state": filter_state,
+    })
 
 
 @student_required
@@ -195,11 +663,13 @@ def generate_review(request, class_id):
 
 urlpatterns = [
     path("", dashboard, name="student_dashboard"),
+    path("classes/<str:class_id>/", class_home, name="student_class_home"),
     path("classes/<str:class_id>/practice/", practice, name="student_practice"),
     path("classes/<str:class_id>/questions/<str:q_id>/", question, name="student_question"),
     path("classes/<str:class_id>/questions/<str:q_id>/submit/", submit, name="student_submit"),
     path("classes/<str:class_id>/attempts/<str:attempt_id>/followup/", followup,
          name="student_followup"),
+    path("classes/<str:class_id>/history/", history, name="student_history"),
     path("classes/<str:class_id>/wrong-items/", wrong_book, name="student_wrong_book"),
     path("classes/<str:class_id>/wrong-items/<str:wrong_id>/continue/", continue_wrong,
          name="student_continue_wrong"),

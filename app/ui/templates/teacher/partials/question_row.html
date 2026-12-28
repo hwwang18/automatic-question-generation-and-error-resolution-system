@@ -1,46 +1,68 @@
 {% load md_render %}
 <article id="question-row-{{ q.q_id }}" class="question-review">
-  <div class="question-review__head">
-    <code class="id-chip" title="{{ q.q_id }}"><strong>{{ q.q_id|short_id:14 }}</strong></code>
-    <span class="small muted">KP: <code class="id-chip" title="{{ q.kp_id }}">{{ q.kp_id|short_id:12 }}</code></span>
-    <span class="badge badge--{{ q.status|slugify }}">{{ q.status }}</span>
-    {% if last_decision == "approved" or q.q_id in approved_ids %}
-      <span class="badge badge--approved">已抽检合格</span>
-    {% elif last_decision == "rejected" %}
-      <span class="badge badge--rejected">已退回，停止新投放</span>
-    {% endif %}
+  <!-- 左侧：题干与 2×2 选项矩阵 -->
+  <div class="q-review-main">
+    <div class="question-review__head">
+      <div class="question-review__badges">
+        <code class="id-chip" title="{{ q.q_id }}">{{ q.q_id|short_id:14 }}</code>
+        <span class="badge badge--{{ q.status|slugify }}">{{ q.status }}</span>
+        {% if q.variant_of %}<span class="badge badge--variant">变式 · {{ q.variant_axis|default:"variant" }}</span>{% endif %}
+        {% if last_decision == "approved" or q.q_id in approved_ids %}
+          <span class="badge badge--approved">已抽检合格</span>
+        {% elif last_decision == "rejected" %}
+          <span class="badge badge--rejected">已退回，停止新投放</span>
+        {% endif %}
+      </div>
+      <span class="xs muted tabular">难度 {{ q.difficulty|floatformat:1 }}</span>
+    </div>
+
+    <div class="question-review__meta">
+      来源课件：<strong>{{ q.doc_name|default:"未关联课件" }}</strong>
+      · 知识点：<strong>{{ q.kp_title|default:q.kp_id }}</strong>
+      · <code class="id-chip" title="{{ q.kp_id }}">{{ q.kp_id|short_id:12 }}</code>
+    </div>
+
+    <div class="question-stem">{{ q.stem|render_stem }}</div>
+
+    <ul class="q-options-grid">
+      {% for opt in q.options %}
+        <li class="q-opt {% if opt.id == q.answer %}q-opt--answer{% endif %}">
+          <strong>{{ opt.id }}.</strong> {{ opt.text }}
+          {% if opt.id == q.answer %}<span class="xs" style="font-weight:700">（标准答案）</span>{% endif %}
+          {% if opt.why_wrong %}<span class="q-opt__why">错因：{{ opt.why_wrong }}</span>{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
   </div>
 
-  <div class="question-stem section-title">{{ q.stem|render_stem }}</div>
-  <ul>
-    {% for opt in q.options %}
-      <li>
-        <strong>{{ opt.id }}.</strong> {{ opt.text }}
-        {% if opt.id == q.answer %}<strong>（标准答案）</strong>{% endif %}
-        {% if opt.why_wrong %}<em> — 错因：{{ opt.why_wrong }}</em>{% endif %}
-      </li>
-    {% endfor %}
-  </ul>
+  <!-- 右侧：课件原文依据 + 抽检裁决栏 -->
+  <aside class="q-review-aside">
+    <div>
+      <div class="q-aside-label">课件原文依据 · 第 {{ q.evidence.page }} 页 / {{ q.evidence.match }}</div>
+      <blockquote style="margin:6px 0 0">「{{ q.evidence.quote }}」</blockquote>
+      <div class="xs muted" style="margin-top:5px">定位块：<code>{{ q.evidence.block_id }}</code></div>
+    </div>
 
-  <blockquote>
-    原文依据（第 {{ q.evidence.page }} 页 / {{ q.evidence.block_id }} / {{ q.evidence.match }}）：
-    「{{ q.evidence.quote }}」
-  </blockquote>
+    {% if saved_note or q.latest_note %}
+      <div class="diag-card" style="margin:0"><strong>最近抽检备注</strong><br>{{ saved_note|default:q.latest_note }}</div>
+    {% endif %}
 
-  {% if saved_note or q.latest_note %}
-    <p class="small muted">最近抽检备注：{{ saved_note|default:q.latest_note }}</p>
-  {% endif %}
-
-  {% if q.status == "active" %}
-  <form class="question-review__actions" method="post"
-        action="{% url 'teacher_review_question' classroom.class_id q.q_id %}"
-        hx-post="{% url 'teacher_review_question' classroom.class_id q.q_id %}"
-        hx-target="closest article" hx-swap="outerHTML"
-        hx-disabled-elt="find button[type=submit]">
-    {% csrf_token %}
-    <label class="review-note-field">抽检备注<input class="review-note-input" type="text" name="note" maxlength="1000" value="{{ saved_note|default:q.latest_note|default:'' }}" placeholder="可选：记录核对意见"></label>
-    <button type="submit" name="decision" value="approved" class="button button--secondary">标记抽检合格</button>
-    <button type="submit" name="decision" value="rejected" class="button button--danger">退回题目（停止投放）</button>
-  </form>
-  {% endif %}
+    {% if q.status == "active" %}
+    <form class="question-review__actions" method="post"
+          action="{% url 'teacher_review_question' classroom.class_id q.q_id %}"
+          hx-post="{% url 'teacher_review_question' classroom.class_id q.q_id %}"
+          hx-target="closest article" hx-swap="outerHTML"
+          hx-disabled-elt="find button[type=submit]">
+      {% csrf_token %}
+      <label class="review-note-field">
+        抽检备注
+        <input class="review-note-input" type="text" name="note" maxlength="1000" value="{{ saved_note|default:q.latest_note|default:'' }}" placeholder="可选：记录核对意见" />
+      </label>
+      <div class="review-btn-row">
+        <button type="submit" name="decision" value="approved" class="button button--secondary button--sm">标记抽检合格</button>
+        <button type="submit" name="decision" value="rejected" class="button button--danger button--sm">退回题目</button>
+      </div>
+    </form>
+    {% endif %}
+  </aside>
 </article>

@@ -12,11 +12,20 @@
     {% if result.feedback.degraded %}<p class="alert alert--info">原文引文暂时无法核实，已提供简要提示。</p>{% endif %}
   {% endif %}
   {% if result.next_variant %}
-    <p><a class="button" href="{% url 'student_question' class_id result.next_variant.q_id %}">练习即时变式 →</a></p>
-  {% elif result.wrong_item.state == 'BLOCKED' %}
-    <p class="alert alert--info">变式暂时无法生成，请从错题本稍后继续。</p>
-  {% elif result.wrong_item and not result.grade.attempt.is_correct %}
-    <p class="alert alert--info">当前没有可用变式。请回到错题本稍后重试，持续失败请联系教师。</p>
+    <div class="action-row" style="margin-top:14px">
+      <a class="button" href="{% url 'student_question' class_id result.next_variant.q_id %}">练习即时变式 →</a>
+      <a class="button button--secondary button--sm" href="{% url 'student_practice' class_id %}">先跳过，做其他题</a>
+      <a class="button button--quiet button--sm" href="{% url 'student_wrong_book' class_id %}">查看错题本</a>
+    </div>
+  {% else %}
+    {% if result.wrong_item.state == 'BLOCKED' %}
+      <p class="alert alert--info" style="margin-top:14px">变式暂时无法生成，请从错题本稍后继续。</p>
+    {% elif result.wrong_item and not result.grade.attempt.is_correct %}
+      <p class="alert alert--info" style="margin-top:14px">当前没有可用变式。请回到错题本稍后重试，持续失败请联系教师。</p>
+    {% endif %}
+    <div class="action-row" style="margin-top:12px">
+      <a class="button button--secondary button--sm" href="{% url 'student_practice' class_id %}">继续做其他题 →</a>
+      <a class="button button--quiet button--sm" href="{% url 'student_wrong_book' class_id %}">查看错题本</a>
+    </div>
   {% endif %}
-  <p><a href="{% url 'student_wrong_book' class_id %}">查看错题本</a></p>
 </section>

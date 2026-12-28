@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% load md_render %}
+{% block title %}已做记录 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'student_dashboard' %}">我的班级</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'student_class_home' classroom.class_id %}">{{ classroom.name }}</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">已做记录</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--sm" href="{% url 'student_practice' classroom.class_id %}">继续做题 →</a>
+{% endblock %}
+
+{% block content %}
+<section class="page">
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">ATTEMPT HISTORY</span>
+      <h1>已做题目记录</h1>
+      <p class="page-header__desc">{{ classroom.name }} · 回顾你已作答的题目、正确答案、错题讲解与课件原文引文。</p>
+    </div>
+  </div>
+
+  <div class="filter-pills" role="navigation" aria-label="作答结果筛选">
+    <a class="pill {% if filter_result == 'all' %}pill--active{% endif %}" href="{% url 'student_history' classroom.class_id %}">全部 <span class="pill__count">{{ summary.all }}</span></a>
+    <a class="pill {% if filter_result == 'correct' %}pill--active{% endif %}" href="{% url 'student_history' classroom.class_id %}?result=correct">答对 <span class="pill__count">{{ summary.correct }}</span></a>
+    <a class="pill {% if filter_result == 'wrong' %}pill--active{% endif %}" href="{% url 'student_history' classroom.class_id %}?result=wrong">答错 <span class="pill__count">{{ summary.wrong }}</span></a>
+  </div>
+
+  <form class="filter-bar" method="get" action="{% url 'student_history' classroom.class_id %}">
+    <input type="hidden" name="result" value="{{ filter_result }}" />
+    <div class="field">
+      <label for="hist-doc">来源课件</label>
+      <select id="hist-doc" name="doc">
+        <option value="">全部课件</option>
+        {% for d in docs %}
+          <option value="{{ d.document_id }}" {% if filter_doc == d.document_id %}selected{% endif %}>{{ d.original_name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="hist-kp">知识点</label>
+      <select id="hist-kp" name="kp">
+        <option value="">全部知识点</option>
+        {% for kp in kps %}
+          <option value="{{ kp.kp_id }}" {% if filter_kp == kp.kp_id %}selected{% endif %}>{{ kp.title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit">筛选</button>
+    {% if has_active_filters %}
+      <a class="button button--quiet" href="{% url 'student_history' classroom.class_id %}">重置</a>
+    {% endif %}
+  </form>
+
+  <div class="history-list">
+  {% for rec in records %}
+    <article id="attempt-{{ rec.attempt_id }}" class="history-card">
+      <div class="history-card__head">
+        <div class="history-card__tags">
+          {% if rec.is_correct %}
+            <span class="badge badge--resolved">回答正确</span>
+          {% else %}
+            <span class="badge badge--failed">回答错误</span>
+          {% endif %}
+          {% if rec.is_variant %}<span class="badge badge--variant">错题变式</span>{% endif %}
+          <span class="xs muted">{% if rec.doc_name %}{{ rec.doc_name }} · {% endif %}{{ rec.kp_title }}</span>
+        </div>
+        <span class="xs muted tabular">{{ rec.created_at|date:"Y-m-d H:i" }} · 用时 {{ rec.latency_s }}s</span>
+      </div>
+
+      <div class="history-card__stem">{{ rec.stem|render_stem }}</div>
+
+      <div class="answer-compare">
+        <div class="answer-box {% if rec.is_correct %}answer-box--correct{% else %}answer-box--wrong{% endif %}">
+          <strong>你的作答</strong>
+          {{ rec.selected_option }}{% if rec.selected_text %} · {{ rec.selected_text }}{% endif %}
+        </div>
+        <div class="answer-box answer-box--correct">
+          <strong>正确答案</strong>
+          {{ rec.correct_answer }}{% if rec.correct_text %} · {{ rec.correct_text }}{% endif %}
+        </div>
+      </div>
+
+      {% if rec.feedback %}
+        <details class="history-details" {% if not rec.is_correct %}open{% endif %}>
+          <summary>查看讲解与课件引文</summary>
+          <div class="feedback-list" style="margin-top:10px">
+            <p><strong>错误认知</strong>{{ rec.feedback.misconception }}</p>
+            {% if rec.feedback.why_wrong %}<p><strong>所选选项的问题</strong>{{ rec.feedback.why_wrong }}</p>{% endif %}
+            {% if rec.feedback.evidence %}
+              <blockquote class="feedback-evidence">{{ rec.feedback.evidence.quote }}（第 {{ rec.feedback.evidence.page }} 页）</blockquote>
+            {% endif %}
+            {% if rec.feedback.contrast %}<p><strong>正确与错误的对比</strong>{{ rec.feedback.contrast }}</p>{% endif %}
+            <p><strong>再想一想</strong>{{ rec.feedback.hint }}</p>
+          </div>
+        </details>
+      {% endif %}
+
+      {% if rec.wrong_item %}
+        <div class="action-row" style="margin-top:12px">
+          <span class="xs muted">知识点状态：<span class="badge badge--{{ rec.wrong_item.state|lower }}">{{ rec.wrong_item.state }}</span> {{ rec.wrong_state_label }}</span>
+          <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id rec.wrong_item.pk %}">
+            {% if rec.wrong_item.state == 'RESOLVED' %}回访练习{% else %}继续变式消解{% endif %} →
+          </a>
+        </div>
+      {% endif %}
+    </article>
+  {% empty %}
+    <div class="empty-state">
+      <h2>{% if has_active_filters %}没有符合筛选条件的作答记录{% else %}还没有做过题目{% endif %}</h2>
+      <p>{% if has_active_filters %}可以重置筛选条件查看全部记录。{% else %}去练习工作区提交第一道题后，这里会保存你的作答与正确答案。{% endif %}</p>
+      <div class="action-row action-row--center">
+        {% if has_active_filters %}
+          <a class="button button--secondary" href="{% url 'student_history' classroom.class_id %}">查看全部记录</a>
+        {% else %}
+          <a class="button" href="{% url 'student_practice' classroom.class_id %}">开始练习 →</a>
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+  </div>
+
+  {% if paginator.num_pages > 1 %}
+  <nav class="pagination" aria-label="分页导航">
+    <span class="page-info">第 {{ page_obj.start_index }}–{{ page_obj.end_index }} 条 / 共 {{ total_filtered }} 条</span>
+    <div class="page-links">
+      {% if page_obj.has_previous %}
+        <a class="page-btn" href="?{% if base_query %}{{ base_query }}&{% endif %}page={{ page_obj.previous_page_number }}">← 上页</a>
+      {% else %}
+        <span class="page-btn page-btn--disabled">← 上页</span>
+      {% endif %}
+      <span class="page-btn page-btn--active">{{ page_obj.number }} / {{ paginator.num_pages }}</span>
+      {% if page_obj.has_next %}
+        <a class="page-btn" href="?{% if base_query %}{{ base_query }}&{% endif %}page={{ page_obj.next_page_number }}">下页 →</a>
+      {% else %}
+        <span class="page-btn page-btn--disabled">下页 →</span>
+      {% endif %}
+    </div>
+  </nav>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,19 +1,56 @@
 {% extends "base.html" %}
 {% block title %}错题本 - {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}
+  <a href="{% url 'student_dashboard' %}">我的班级</a>
+  <span class="breadcrumb__sep">/</span>
+  <a href="{% url 'student_class_home' classroom.class_id %}">{{ classroom.name }}</a>
+  <span class="breadcrumb__sep">/</span>
+  <span class="breadcrumb__current">错题本</span>
+{% endblock %}
+{% block topbar_actions %}
+  <a class="button button--secondary button--sm" href="{% url 'student_practice' classroom.class_id %}">返回做题</a>
+  <a class="button button--secondary button--sm" href="{% url 'student_review' classroom.class_id %}">复盘报告</a>
+{% endblock %}
+
 {% block content %}
 <section class="page">
-<p class="breadcrumb"><a href="{% url 'student_dashboard' %}">我的班级</a><span>/</span>错题本</p>
-<div class="page-heading"><div><span class="eyebrow">WRONG QUESTION BOOK</span><h1>错题本</h1>
-<p class="lead">{{ classroom.name }} · 按最近变化查看每个知识点的消解进度。</p></div>
-<a class="button button--secondary" href="{% url 'student_review' classroom.class_id %}">查看复盘</a></div>
-<div class="state-list">
-{% for item in items %}
-  <article class="state-row"><div><h2>{{ item.kp.title }} <span class="badge badge--{{ item.state|lower }}">{{ item.state }}</span></h2>
-    <p class="small">第 {{ item.cycle_no }} 轮 · 本轮变式 {{ item.variant_count }}/{{ item.max_variants }}</p></div>
-    <div class="action-row"><a class="button button--secondary" href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">
-      {% if item.state == "RESOLVED" %}回访练习{% elif item.state == "STUBBORN" %}再次测验{% else %}继续练习{% endif %} →
-    </a></div>
-  </article>
-{% empty %}<div class="empty-state"><h2>暂无错题记录</h2><p>完成练习后，这里会显示需要回顾的知识点。</p></div>{% endfor %}
-</div></section>
+  <div class="page-header">
+    <div>
+      <span class="eyebrow">WRONG QUESTION BOOK</span>
+      <h1>错题本</h1>
+      <p class="page-header__desc">{{ classroom.name }} · 按最近变化查看每个知识点的消解进度。</p>
+    </div>
+  </div>
+
+  <div class="filter-pills" role="navigation" aria-label="错题状态筛选">
+    <a class="pill {% if filter_state == 'all' %}pill--active{% endif %}" href="{% url 'student_wrong_book' classroom.class_id %}">全部 <span class="pill__count">{{ summary.all }}</span></a>
+    <a class="pill {% if filter_state == 'open' %}pill--active{% endif %}" href="{% url 'student_wrong_book' classroom.class_id %}?state=open">待消解 <span class="pill__count">{{ summary.open }}</span></a>
+    <a class="pill {% if filter_state == 'stubborn' %}pill--active{% endif %}" href="{% url 'student_wrong_book' classroom.class_id %}?state=stubborn">顽固 <span class="pill__count">{{ summary.stubborn }}</span></a>
+    <a class="pill {% if filter_state == 'resolved' %}pill--active{% endif %}" href="{% url 'student_wrong_book' classroom.class_id %}?state=resolved">已消解 <span class="pill__count">{{ summary.resolved }}</span></a>
+  </div>
+
+  <div class="state-list">
+  {% for item in items %}
+    <article class="state-row">
+      <div>
+        <h2>{{ item.kp.title }} <span class="badge badge--{{ item.state|lower }}">{{ item.state }}</span> <span class="xs muted">{{ item.state_label }}</span></h2>
+        <p class="small">{% if item.doc_name %}来源：{{ item.doc_name }} · {% endif %}第 {{ item.cycle_no }} 轮 · 本轮变式 {{ item.variant_count }}/{{ item.max_variants }}</p>
+      </div>
+      <div class="action-row">
+        <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">
+          {% if item.state == "RESOLVED" %}回访练习{% elif item.state == "STUBBORN" %}再次测验{% else %}继续练习{% endif %} →
+        </a>
+      </div>
+    </article>
+  {% empty %}
+    <div class="empty-state">
+      <h2>{% if filter_state != 'all' %}当前分类下暂无错题{% else %}暂无错题记录{% endif %}</h2>
+      <p>完成练习后，这里会显示需要回顾和消解的知识点。</p>
+      <div class="action-row action-row--center">
+        <a class="button" href="{% url 'student_practice' classroom.class_id %}">去练习工作区 →</a>
+      </div>
+    </div>
+  {% endfor %}
+  </div>
+</section>
 {% endblock %}
