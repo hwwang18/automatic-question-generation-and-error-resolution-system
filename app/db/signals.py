@@ -3,7 +3,8 @@
 - ``journal_mode=WAL``：读不阻塞写，Web 与建库 Worker 可并行；
 - ``busy_timeout``：遇到短暂锁等待而不是立刻失败；
 - ``synchronous=NORMAL``：WAL 下的性能/安全折中；
-- ``foreign_keys=ON``：SQLite 默认关闭外键检查，这里显式开启。
+- ``foreign_keys=ON``：SQLite 默认关闭外键检查，这里显式开启；
+- ``temp_store=MEMORY``：将临时排序/索引/事务缓冲放在内存中，避免受慢速系统 ``TEMP`` 目录拖累（导致误导性的 ``unable to open database file``）。
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ _PRAGMAS = (
     "PRAGMA busy_timeout=5000;",
     "PRAGMA synchronous=NORMAL;",
     "PRAGMA foreign_keys=ON;",
+    "PRAGMA temp_store=MEMORY;",
 )
 
 def _apply_sqlite_pragmas(sender, connection, **kwargs) -> None:  # noqa: ANN001

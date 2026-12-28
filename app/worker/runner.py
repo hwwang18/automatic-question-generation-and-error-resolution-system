@@ -704,14 +704,28 @@ def build_default_worker(
     )
 
 
+def _resolve_worker_lock_path(identity: str) -> str:
+    """解析 Worker 互斥锁路径：文件库优先放在数据库同目录，绕开慢速系统 TEMP 目录。"""
+    from pathlib import Path
+
+    name = hashlib.sha256(identity.encode()).hexdigest()[:24]
+    override_dir = os.environ.get("BUILD_WORKER_LOCK_DIR", "").strip()
+    if override_dir and os.path.isdir(override_dir):
+        return os.path.join(override_dir, f".course-build-{name}.lock")
+    if identity and identity not in (":memory:", "default") and not identity.startswith("file:"):
+        db_parent = Path(identity).resolve().parent
+        if db_parent.is_dir():
+            return os.path.join(str(db_parent), f".course-build-{name}.lock")
+    return os.path.join(tempfile.gettempdir(), f"course-build-{name}.lock")
+
+
 @contextmanager
 def worker_instance_lock():
     """同一主机同一数据库只允许一个 Worker，锁在进程退出时释放。"""
     from django.conf import settings
-    import hashlib
+
     identity = str(settings.DATABASES["default"].get("NAME", "default"))
-    name = hashlib.sha256(identity.encode()).hexdigest()[:24]
-    path = os.path.join(tempfile.gettempdir(), f"course-build-{name}.lock")
+    path = _resolve_worker_lock_path(identity)
     with open(path, "a+b") as handle:
         handle.seek(0)
         if os.name == "nt":

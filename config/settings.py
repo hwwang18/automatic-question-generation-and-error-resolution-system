@@ -171,6 +171,11 @@ COURSEWARE_ROOT = Path(
 )
 TRACE_DIR = Path(os.environ.get("TRACE_DIR", str(BASE_DIR / "data" / "trace")))
 
+# 常规课件（≤16MB）优先在内存中缓冲上传，避免触发 TemporaryFileUploadHandler 落盘到慢速系统 TEMP 目录
+FILE_UPLOAD_MAX_MEMORY_SIZE = int(
+    os.environ.get("DJANGO_UPLOAD_MAX_MEMORY_BYTES", str(16 * 1024 * 1024))
+)
+
 # ---------------------------------------------------------------------------
 # LLM 运行参数（DeepSeek JSON 模式）
 # ---------------------------------------------------------------------------

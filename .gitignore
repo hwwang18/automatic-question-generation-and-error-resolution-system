@@ -15,6 +15,7 @@ env/
 *.sqlite3-wal
 *.sqlite3-shm
 db.sqlite3-journal
+.course-build-*.lock
 staticfiles/
 media/
 data/
