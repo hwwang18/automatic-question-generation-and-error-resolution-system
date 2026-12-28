@@ -8,13 +8,54 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+try:  # POSIX
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
+try:  # Windows
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
+
 from app.core.ids import new_run_id
 from app.core.schemas import TraceRecord
+
+
+def _lock(handle) -> None:
+    """跨进程文件锁：Web 与 Worker 可能同时向同一个 JSONL 追加。"""
+    if msvcrt is not None:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.01)
+    elif fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock(handle) -> None:
+    if msvcrt is not None:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+    elif fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 class JsonlTraceLogger:
@@ -34,8 +75,16 @@ class JsonlTraceLogger:
         line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8", newline="\n") as handle:
-                handle.write(line + "\n")
+            lock_path = self.path.with_name(self.path.name + ".lock")
+            with lock_path.open("a+b") as lock_handle:
+                _lock(lock_handle)
+                try:
+                    # 整行一次性写入并持有跨进程锁，避免 Web/Worker 并发追加互相截断
+                    with self.path.open("ab") as handle:
+                        handle.write((line + "\n").encode("utf-8"))
+                        handle.flush()
+                finally:
+                    _unlock(lock_handle)
 
     # -- 便捷方法 -----------------------------------------------------------
     def next_step(self, run_id: str) -> int:

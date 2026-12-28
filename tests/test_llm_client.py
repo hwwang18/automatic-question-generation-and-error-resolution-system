@@ -147,6 +147,10 @@ def test_build_llm_client_mock_mode_and_api_guard(monkeypatch) -> None:
 
     monkeypatch.setenv("LLM_MODE", "api")
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "app.core.llm._setting",
+        lambda name, default=None: "" if name == "DEEPSEEK_API_KEY" else default,
+    )
     with pytest.raises(LLMError):
         build_llm_client(trace=InMemoryTraceLogger())
 
