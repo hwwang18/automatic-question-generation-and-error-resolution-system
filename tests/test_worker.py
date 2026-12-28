@@ -29,7 +29,7 @@ class _MockA1LLM:
         system_prompt: str,
         user_prompt: str,
         temperature: float = 0.2,
-        run_id: Optional[str] = None,
+        run_id: str | None = None,
     ) -> dict:
         return {
             "items": [
@@ -57,6 +57,7 @@ class _MockAuthor:
         n: int = 3,
         llm: LLMClient,
         locator: AnchorLocator,
+        run_id: str | None = None,
     ) -> list[Question]:
         self.calls += 1
         if self.fail_once and self.calls == 1:

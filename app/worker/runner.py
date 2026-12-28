@@ -14,10 +14,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+import hashlib
+import os
+import tempfile
+import uuid
+from contextlib import contextmanager
+from dataclasses import replace
 import signal
 import time
 from typing import Optional, Protocol
 
+from app.core.validator import normalize
+from app.modules.author import DefaultQuestionAuthor
 from app.core.anchors import DefaultAnchorLocator
 from app.core.interfaces import (
     AnchorLocator,
@@ -54,6 +62,7 @@ class BuildJobTask:
     file_type: DocumentType
     course_name: str = ""
     questions_per_kp: int = 3
+    run_token: str = ""
 
 
 class BuildJobStore(Protocol):
@@ -74,6 +83,8 @@ class BuildJobStore(Protocol):
         status: BuildJobStatus,
         progress_stage: str,
         error_message: str = "",
+        run_token: str = "",
+        diagnostics: Optional[dict] = None,
     ) -> None:
         ...
 
@@ -82,6 +93,7 @@ class BuildJobStore(Protocol):
         document_id: str,
         blocks: list[ParsedBlock],
         parse_report: ParseReport,
+        *, job_id: str, run_token: str,
     ) -> None:
         ...
 
@@ -93,6 +105,7 @@ class BuildJobStore(Protocol):
         kps: list[KnowledgePoint],
         questions: list[Question],
         metrics: ExtractionMetrics,
+        run_token: str,
     ) -> None:
         """在单个数据库事务内写入 KP、题目并置任务为 succeeded（须保证重试幂等）。"""
         ...
@@ -129,11 +142,15 @@ class InMemoryBuildJobStore:
 
     def retry(self, job_id: str) -> BuildJob:
         job = self.jobs[job_id]
+        if job.retry_count >= 3:
+            raise ValueError("人工重试已达上限")
         if job.status not in ("failed", "interrupted"):
             raise ValueError(f"当前状态 {job.status} 不允许重试")
         job.status = "queued"
         job.progress_stage = "queued"
         job.error_message = ""
+        job.run_token = ""
+        job.retry_count += 1
         job.updated_at = datetime.now(timezone.utc)
         return job
 
@@ -155,8 +172,15 @@ class InMemoryBuildJobStore:
             if job.status == "queued":
                 job.status = "running"
                 job.progress_stage = "parsing"
+                job.run_token = uuid.uuid4().hex
+                previous = job.diagnostics or {}
+                history = list(previous.get("history", []))
+                snapshot = {k: v for k, v in previous.items() if k != "history"}
+                if snapshot:
+                    history.append(snapshot)
+                job.diagnostics = {"history": history}
                 job.updated_at = now
-                return self.tasks[job_id]
+                return replace(self.tasks[job_id], run_token=job.run_token)
         return None
 
     def update_job_progress(
@@ -166,8 +190,14 @@ class InMemoryBuildJobStore:
         status: BuildJobStatus,
         progress_stage: str,
         error_message: str = "",
+        run_token: str = "",
+        diagnostics: Optional[dict] = None,
     ) -> None:
         job = self.jobs[job_id]
+        if job.status != "running" or job.run_token != run_token:
+            raise StaleBuildRun(job_id)
+        if diagnostics is not None:
+            job.diagnostics.update(diagnostics)
         job.status = status
         job.progress_stage = progress_stage
         job.error_message = error_message
@@ -178,7 +208,11 @@ class InMemoryBuildJobStore:
         document_id: str,
         blocks: list[ParsedBlock],
         parse_report: ParseReport,
+        *, job_id: str, run_token: str,
     ) -> None:
+        job = self.jobs[job_id]
+        if job.status != "running" or job.run_token != run_token:
+            raise StaleBuildRun(job_id)
         self.blocks_by_doc[document_id] = list(blocks)
         self.parse_reports[document_id] = parse_report
 
@@ -190,7 +224,11 @@ class InMemoryBuildJobStore:
         kps: list[KnowledgePoint],
         questions: list[Question],
         metrics: ExtractionMetrics,
+        run_token: str,
     ) -> None:
+        job = self.jobs[job_id]
+        if job.status != "running" or job.run_token != run_token:
+            raise StaleBuildRun(job_id)
         # 幂等覆盖同 document_id 的建库产出，避免重试产生重复题目
         self.kps_by_doc[document_id] = list(kps)
         self.questions_by_doc[document_id] = list(questions)
@@ -211,6 +249,10 @@ def _select_blocks_for_kp(kp: KnowledgePoint, all_blocks: list[ParsedBlock]) -> 
     pages = {a.page for a in kp.sources} | set(kp.also_on_pages)
     selected = [b for b in all_blocks if b.page in pages]
     return selected or all_blocks[:3]
+
+
+class StaleBuildRun(RuntimeError):
+    """执行代号已失效，禁止旧执行写入。"""
 
 
 class CourseBuildWorker:
@@ -247,6 +289,7 @@ class CourseBuildWorker:
         kps: list[KnowledgePoint],
         all_blocks: list[ParsedBlock],
         questions_per_kp: int,
+        run_id: str = "",
     ) -> list[Question]:
         active_kps = [kp for kp in kps if kp.status == "active"]
         if not active_kps:
@@ -258,6 +301,7 @@ class CourseBuildWorker:
                 kp,
                 src_blocks,
                 n=questions_per_kp,
+                run_id=f"{run_id}_{kp.kp_id}" if run_id else None,
                 llm=self.llm,
                 locator=self.locator,
             )
@@ -268,27 +312,40 @@ class CourseBuildWorker:
         else:
             nested = [_author_one(kp) for kp in active_kps]
 
-        return [q for group in nested for q in group]
+        seen = set()
+        result = []
+        for q in sorted((q for group in nested for q in group), key=lambda q: q.status != "active"):
+            key = normalize(q.stem)
+            if key and key not in seen:
+                seen.add(key)
+                result.append(q)
+        return result
 
     def process_task(self, task: BuildJobTask) -> None:
         """执行单个建库任务；任何异常都会记录到任务状态而不导致进程崩溃。"""
+        stage = "parsing"
+        run_id = f"{task.job_id}_{task.run_token[:12]}"
         try:
             # 阶段 1：文档解析
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="parsing"
+                task.job_id, status="running", progress_stage="parsing", run_token=task.run_token
             )
             chunks, parse_report = self.parser.parse_document(
                 task.file_path, task.file_type, task.document_id
             )
+            self.store.update_job_progress(task.job_id, status="running", progress_stage="parsing", run_token=task.run_token, diagnostics={"run_id": run_id, "parse": parse_report.model_dump(mode="json")})
             all_blocks = [b for c in chunks for b in c.blocks]
             if not all_blocks:
                 raise RuntimeError("课件中未提取到有效文本块（可能是纯图/扫描件）")
-            self.store.save_parsed_blocks(task.document_id, all_blocks, parse_report)
+            self.store.save_parsed_blocks(task.document_id, all_blocks, parse_report, job_id=task.job_id, run_token=task.run_token)
 
+            stage = "extracting"
             # 阶段 2：A1 知识点抽取（写事务外执行）
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="extracting"
+                task.job_id, status="running", progress_stage="extracting", run_token=task.run_token
             )
+            if isinstance(self.extractor, DefaultKnowledgeExtractor):
+                self.extractor.run_id = run_id
             kps, metrics = self.extractor.extract_knowledge_points(
                 chunks,
                 course_id=task.course_id,
@@ -296,22 +353,26 @@ class CourseBuildWorker:
                 llm=self.llm,
                 locator=self.locator,
             )
+            self.store.update_job_progress(task.job_id, status="running", progress_stage="extracting", run_token=task.run_token, diagnostics={"extraction": metrics.model_dump(mode="json"), "active_kps": sum(kp.status == "active" for kp in kps)})
             if not any(kp.status == "active" for kp in kps):
                 raise RuntimeError("A1 未抽取出可用（exact/normalized）知识点，无法继续出题")
 
+            stage = "authoring"
             # 阶段 3：A2 并发批量出题（写事务外执行）
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="authoring"
+                task.job_id, status="running", progress_stage="authoring", run_token=task.run_token
             )
             questions = self._generate_questions_concurrently(
-                kps, all_blocks, task.questions_per_kp
+                kps, all_blocks, task.questions_per_kp, run_id
             )
+            self.store.update_job_progress(task.job_id, status="running", progress_stage="authoring", run_token=task.run_token, diagnostics={"authoring": {"active": sum(q.status == "active" for q in questions), "needs_review": sum(q.status == "needs_review" for q in questions), "candidates": [q.model_dump(mode="json") for q in questions if q.status == "needs_review"]}})
             if not any(q.status == "active" for q in questions):
                 raise RuntimeError("A2 未生成通过自动校验的可投放题目，请检查课件质量或抽检日志")
 
+            stage = "committing"
             # 阶段 4：原子提交并开放合格题目
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="committing"
+                task.job_id, status="running", progress_stage="committing", run_token=task.run_token
             )
             self.store.commit_build_results(
                 job_id=task.job_id,
@@ -319,15 +380,20 @@ class CourseBuildWorker:
                 kps=kps,
                 questions=questions,
                 metrics=metrics,
+                run_token=task.run_token,
             )
+        except StaleBuildRun:
+            logger.warning("建库任务 %s 执行代号失效", task.job_id)
         except Exception as exc:
             logger.exception("建库任务 %s 失败: %s", task.job_id, exc)
-            self.store.update_job_progress(
-                task.job_id,
-                status="failed",
-                progress_stage="failed",
-                error_message=str(exc),
-            )
+            try:
+                self.store.update_job_progress(
+                    task.job_id, status="failed", progress_stage="failed",
+                    error_message=str(exc), run_token=task.run_token,
+                    diagnostics={"failure": {"stage": stage, "message": str(exc)}},
+                )
+            except StaleBuildRun:
+                logger.warning("建库任务 %s 已被重新认领，忽略旧失败", task.job_id)
 
     def run_once(self) -> bool:
         """尝试认领并执行 1 个待处理任务；执行了返回 True，无任务返回 False。"""
@@ -362,6 +428,11 @@ class CourseBuildWorker:
 # ---------------------------------------------------------------------------
 
 
+def _scoped_id(kind: str, document_id: str, local_id: str) -> str:
+    payload = f"{len(document_id)}:{document_id}{local_id}".encode("utf-8")
+    return f"{kind}_{hashlib.sha256(payload).hexdigest()[:60]}"
+
+
 class DjangoBuildJobStore:
     """基于 Django ORM 的建库任务仓储实现（与 app/db/models.py 完整对接）。"""
 
@@ -372,34 +443,34 @@ class DjangoBuildJobStore:
             status=db.BuildJobStatus.INTERRUPTED,
             progress_stage="interrupted",
             error_message="建库进程意外中断，请点击重试",
+            run_token="",
         )
 
     def claim_next_queued_job(self) -> Optional[BuildJobTask]:
         from django.db import transaction
         from app.db import models as db
 
-        with transaction.atomic():
-            row = (
-                db.BuildJob.objects.select_related("document", "course")
-                .filter(status=db.BuildJobStatus.QUEUED)
-                .order_by("created_at")
-                .first()
-            )
+        for _ in range(4):
+            row = (db.BuildJob.objects.select_related("document", "course")
+                   .filter(status=db.BuildJobStatus.QUEUED).order_by("created_at").first())
             if row is None:
                 return None
-            row.status = db.BuildJobStatus.RUNNING
-            row.progress_stage = "parsing"
-            row.error_message = ""
-            row.save(update_fields=["status", "progress_stage", "error_message", "updated_at"])
-            return BuildJobTask(
-                job_id=row.pk,
-                document_id=row.document_id,
-                class_id=row.classroom_id,
-                course_id=row.course_id,
-                file_path=row.document.stored_path,
-                file_type=row.document.file_type,
-                course_name=row.course.name,
-            )
+            token = uuid.uuid4().hex
+            previous = row.diagnostics or {}
+            history = list(previous.get("history", []))
+            snapshot = {k: v for k, v in previous.items() if k != "history"}
+            if snapshot:
+                history.append(snapshot)
+            claimed = db.BuildJob.objects.filter(pk=row.pk, status=db.BuildJobStatus.QUEUED).update(
+                status=db.BuildJobStatus.RUNNING, progress_stage="parsing", error_message="",
+                run_token=token, updated_at=datetime.now(timezone.utc),
+                diagnostics={"history": history, "started_at": datetime.now(timezone.utc).isoformat()})
+            if claimed:
+                return BuildJobTask(job_id=row.pk, document_id=row.document_id,
+                    class_id=row.classroom_id, course_id=row.course_id,
+                    file_path=row.document.stored_path, file_type=row.document.file_type,
+                    course_name=row.course.name, run_token=token)
+        return None
 
     def update_job_progress(
         self,
@@ -408,25 +479,37 @@ class DjangoBuildJobStore:
         status: BuildJobStatus,
         progress_stage: str,
         error_message: str = "",
+        run_token: str = "",
+        diagnostics: Optional[dict] = None,
     ) -> None:
         from app.db import models as db
 
-        db.BuildJob.objects.filter(pk=job_id).update(
-            status=status,
-            progress_stage=progress_stage,
-            error_message=error_message,
-        )
+        from django.db import transaction
+        with transaction.atomic():
+            rows = db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token)
+            # 条件更新先取得写锁，诊断合并与状态转换保持同一事务。
+            if not rows.update(progress_stage=progress_stage):
+                raise StaleBuildRun(job_id)
+            job = rows.get()
+            merged = dict(job.diagnostics or {})
+            if diagnostics:
+                merged.update(diagnostics)
+            rows.update(status=status, error_message=error_message, diagnostics=merged,
+                        updated_at=datetime.now(timezone.utc))
 
     def save_parsed_blocks(
         self,
         document_id: str,
         blocks: list[ParsedBlock],
         parse_report: ParseReport,
+        *, job_id: str, run_token: str,
     ) -> None:
         from django.db import transaction
         from app.db import models as db
 
         with transaction.atomic():
+            if not db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token).update(progress_stage="parsing"):
+                raise StaleBuildRun(job_id)
             db.Document.objects.filter(pk=document_id).update(
                 page_count=parse_report.total_pages
             )
@@ -454,6 +537,7 @@ class DjangoBuildJobStore:
         kps: list[KnowledgePoint],
         questions: list[Question],
         metrics: ExtractionMetrics,
+        run_token: str,
     ) -> None:
         from django.db import transaction
         from app.db import models as db
@@ -461,12 +545,10 @@ class DjangoBuildJobStore:
         # 为 KP 与题目 ID 加上 document_id 前缀，避免不同课件/班级主键冲突，且同任务重试幂等
         kp_id_map: dict[str, str] = {}
         with transaction.atomic():
+            if not db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token).update(progress_stage="committing"):
+                raise StaleBuildRun(job_id)
             for kp in kps:
-                scoped_kp_id = (
-                    kp.kp_id
-                    if kp.kp_id.startswith(f"{document_id}_")
-                    else f"{document_id}_{kp.kp_id}"
-                )
+                scoped_kp_id = _scoped_id("kp", document_id, kp.kp_id)
                 kp_id_map[kp.kp_id] = scoped_kp_id
                 db.KnowledgePoint.objects.update_or_create(
                     kp_id=scoped_kp_id,
@@ -491,14 +573,14 @@ class DjangoBuildJobStore:
             for q in questions:
                 scoped_kp_id = kp_id_map.get(q.kp_id, q.kp_id)
                 q_row, _ = db.Question.objects.update_or_create(
-                    q_id=q.q_id,
+                    q_id=_scoped_id("q", document_id, q.q_id),
                     defaults={
                         "kp_id": scoped_kp_id,
                         "type": q.type,
                         "stem": q.stem,
                         "answer": q.answer,
                         "evidence": q.evidence.model_dump(),
-                        "variant_of_id": q.variant_of,
+                        "variant_of_id": _scoped_id("q", document_id, q.variant_of) if q.variant_of else None,
                         "variant_axis": q.variant_axis or "",
                         "difficulty": q.difficulty,
                         "status": q.status,
@@ -522,8 +604,8 @@ class DjangoBuildJobStore:
                 elif q.status == "needs_review":
                     needs_review_count += 1
 
-            db.BuildJob.objects.filter(pk=job_id).update(
-                status=db.BuildJobStatus.SUCCEEDED,
+            db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token).update(
+                status=db.BuildJobStatus.SUCCEEDED, updated_at=datetime.now(timezone.utc),
                 progress_stage="succeeded",
                 kp_count=len(kps),
                 active_question_count=active_q_count,
@@ -541,7 +623,6 @@ def build_default_worker(
     import os
 
     from app.core.llm import build_llm_client, build_trace
-    from app.modules.author import DefaultQuestionAuthor
 
     workers = max_workers or int(os.environ.get("BUILD_WORKER_MAX_CONCURRENCY", "6"))
     trace = build_trace()
@@ -553,6 +634,41 @@ def build_default_worker(
         author=author,
         max_workers=workers,
     )
+
+
+@contextmanager
+def worker_instance_lock():
+    """同一主机同一数据库只允许一个 Worker，锁在进程退出时释放。"""
+    from django.conf import settings
+    import hashlib
+    identity = str(settings.DATABASES["default"].get("NAME", "default"))
+    name = hashlib.sha256(identity.encode()).hexdigest()[:24]
+    path = os.path.join(tempfile.gettempdir(), f"course-build-{name}.lock")
+    with open(path, "a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            handle.write(b"0")
+            handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise RuntimeError("已有建库 Worker 正在运行") from exc
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise RuntimeError("已有建库 Worker 正在运行") from exc
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def main() -> None:
@@ -572,12 +688,13 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    worker = build_default_worker()
-    if args.once:
-        worker.recover_interrupted_jobs()
-        worker.run_once()
-    else:
-        worker.run_forever(poll_interval_s=args.poll_interval)
+    with worker_instance_lock():
+        worker = build_default_worker()
+        if args.once:
+            worker.recover_interrupted_jobs()
+            worker.run_once()
+        else:
+            worker.run_forever(poll_interval_s=args.poll_interval)
 
 
 if __name__ == "__main__":

@@ -311,7 +311,7 @@ def _merge_candidates_globally(
 
             primary_page = matched_kp.primary_anchor.page
             also_pages = sorted(
-                {a.page for a in matched_kp.sources if a.page != primary_page}
+                {a.page for a in matched_kp.sources if a.match in ("exact", "normalized") and a.page != primary_page}
             )
             matched_kp.also_on_pages = also_pages
 

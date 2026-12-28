@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -39,6 +41,15 @@ SECRET_KEY = os.environ.get(
 DEBUG = _env_bool("DJANGO_DEBUG", True)
 ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver")
 CSRF_TRUSTED_ORIGINS = _env_list("DJANGO_CSRF_TRUSTED_ORIGINS", "")
+
+if not DEBUG:
+    if (len(SECRET_KEY) < 50 or SECRET_KEY == "dev-only-insecure-secret-key-change-me-in-production"
+            or "replace" in SECRET_KEY.lower() or "change-me" in SECRET_KEY.lower()):
+        raise ImproperlyConfigured("生产环境必须设置至少 50 字符的随机 DJANGO_SECRET_KEY")
+    # 仅在 Gunicorn 只监听本机且 Caddy 为唯一可信代理时启用。
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
@@ -121,7 +132,7 @@ USE_TZ = True
 # 静态文件与私有数据目录
 # ---------------------------------------------------------------------------
 STATIC_URL = "static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
+STATIC_ROOT = Path(os.environ.get("DJANGO_STATIC_ROOT", str(BASE_DIR / "staticfiles")))
 
 # 课件原件、Trace JSONL 均放在私有目录，禁止通过静态文件路径直接访问
 COURSEWARE_ROOT = Path(

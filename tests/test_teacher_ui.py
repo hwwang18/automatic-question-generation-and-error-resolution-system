@@ -57,7 +57,7 @@ class _StubTeacherRepo:
     def list_teacher_classes(self, teacher_id: str) -> list[Classroom]:
         return [self.classroom] if teacher_id == self.classroom.teacher_id else []
 
-    def create_document_and_job(self, doc: StoredDocument) -> BuildJob:
+    def create_document_and_job(self, doc: StoredDocument, *, uploaded_by_id: str = "") -> BuildJob:
         self.docs[doc.document_id] = doc
         now = datetime.now(timezone.utc)
         job = BuildJob(

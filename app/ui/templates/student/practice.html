@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load md_render %}
 {% block title %}练习 - {{ classroom.name }}{% endblock %}
 {% block content %}
 <section class="page page--narrow">
@@ -8,7 +9,8 @@
   <a class="button button--secondary" href="{% url 'student_wrong_book' classroom.class_id %}">查看错题本</a></div>
   {% if question %}
   <form class="question-card" method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
-        hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result">
+        hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result"
+        hx-disabled-elt="find button[type=submit]">
     {% csrf_token %}
     <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
     {% if question.variant_assignment_id %}
@@ -17,7 +19,7 @@
     <input type="hidden" name="latency_s" value="0">
     <div class="question-card__top"><span class="badge">单选题</span>
     {% if question.variant_assignment_id %}<span class="badge badge--pending">错题变式</span>{% endif %}</div>
-    <h2>{{ question.stem }}</h2>
+    <div class="question-stem">{{ question.stem|render_stem }}</div>
     <div class="option-list">
     {% for option in question.options %}
       <label class="option"><input type="radio" name="selected_option" value="{{ option.id }}" required>

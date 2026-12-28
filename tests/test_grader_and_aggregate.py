@@ -43,3 +43,10 @@ def test_weakness_formula_uses_counts_not_model(kp):
     ranked = student_weakness(items, attempts, {"K07": model_kp}, now=now)
     assert ranked[0]["weakness"] == 6  # 3 stubborn + 2 recent + 0.5*2 total
     assert ranked[0]["pages"] == [5]
+
+
+def test_feedback_rejects_hint_revealing_answer(question, blocks):
+    grader = DefaultGraderService()
+    attempt = grader.grade_attempt(attempt_id="a2", student_id="s", class_id="c", question=question, selected_option="C", latency_s=1).attempt
+    llm = MockLLM(responses={"A3": {"misconception": "误解", "why_wrong": "错误", "evidence": blocks[0].raw_text, "contrast": "对照", "hint": "正确答案是A"}})
+    assert grader.generate_feedback(attempt=attempt, question=question, source_blocks=blocks, llm=llm, locator=DefaultAnchorLocator()).degraded

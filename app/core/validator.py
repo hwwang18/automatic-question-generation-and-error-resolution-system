@@ -23,6 +23,7 @@ LLM_check    可选模型自检（1 次，不计入确定性裁决）           
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from difflib import SequenceMatcher
 from typing import Optional
@@ -138,14 +139,15 @@ def _evidence_error(
 
 
 def _attribution_error(question: Question, kp: KnowledgePoint) -> Optional[str]:
-    """Q5：题目必须归属到该 KP 的出处（同课件、同页）。"""
+    """Q5：题目必须归属到该 KP 的出处（同课件、同页、同可信块）。"""
     if question.kp_id != kp.kp_id:
         return f"Q5：题目 kp_id={question.kp_id} 与知识点 {kp.kp_id} 不一致"
     evidence = question.evidence
     for anchor in kp.sources:
-        if anchor.document_id == evidence.document_id and anchor.page == evidence.page:
+        if (anchor.match in ("exact", "normalized") and anchor.document_id == evidence.document_id
+                and anchor.page == evidence.page and anchor.block_id == evidence.block_id):
             return None
-    return "Q5：evidence 不在该知识点的 sources（同页）范围内"
+    return "Q5：evidence 不在该知识点的 sources（同一可信块）范围内"
 
 
 def _variant_error(question: Question, kp: KnowledgePoint) -> Optional[str]:
@@ -159,7 +161,8 @@ def _variant_error(question: Question, kp: KnowledgePoint) -> Optional[str]:
     evidence = question.evidence
     for anchor in kp.sources:
         if (
-            anchor.document_id == evidence.document_id
+            anchor.match in ("exact", "normalized")
+            and anchor.document_id == evidence.document_id
             and anchor.page == evidence.page
             and anchor.block_id == evidence.block_id
         ):
@@ -167,8 +170,21 @@ def _variant_error(question: Question, kp: KnowledgePoint) -> Optional[str]:
     return "Q7：变式 evidence 未落在该 KP 的 sources 上（保真校验失败）"
 
 
+def reveals_answer(text: str, question: Question) -> bool:
+    """识别显式答案声明；短选项仅在答案声明上下文中判断。"""
+    text = unicodedata.normalize("NFKC", text or "")
+    answer = re.escape(question.answer)
+    option = next((o.text.strip() for o in question.options if o.id == question.answer), "")
+    marker = rf"(?:选项\s*)?{answer}(?:\s*选项)?(?![A-Za-z])"
+    value = re.escape(option) if option else r"(?!)"
+    return bool(re.search(rf"(?:正确答案|标准答案|答案|正确选项|应选|选择|选)\s*(?:是|为|：|:|=)?\s*(?:{marker}|{value})(?:\b|(?=[，。！？；、\s]|$))", text, re.I)
+                or re.search(rf"(?:{marker}|{value})\s*(?:是|为)\s*(?:正确答案|正确选项)", text, re.I))
+
+
 def _stem_leak_error(question: Question) -> Optional[str]:
     """S1：题干不得直接包含/高度重叠正确选项，避免送分。"""
+    if reveals_answer(question.stem, question):
+        return "S1：题干明确透露正确答案"
     answer_option = next(
         (option for option in question.options if option.id == question.answer), None
     )
@@ -308,7 +324,7 @@ class DeterministicQuestionValidator:
         if enable_llm_check and llm is not None:
             passed, message = _llm_check(question, kp, source_blocks, llm)
             if not passed:
-                failed.append(message)
+                notes.append(message)
 
         fix_hint = "；".join(notes)
         return ValidationResult(passed=not failed, failed_rules=failed, fix_hint=fix_hint)

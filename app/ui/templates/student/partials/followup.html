@@ -15,6 +15,8 @@
     <p><a class="button" href="{% url 'student_question' class_id result.next_variant.q_id %}">练习即时变式 →</a></p>
   {% elif result.wrong_item.state == 'BLOCKED' %}
     <p class="alert alert--info">变式暂时无法生成，请从错题本稍后继续。</p>
+  {% elif result.wrong_item and not result.grade.attempt.is_correct %}
+    <p class="alert alert--info">当前没有可用变式。请回到错题本稍后重试，持续失败请联系教师。</p>
   {% endif %}
   <p><a href="{% url 'student_wrong_book' class_id %}">查看错题本</a></p>
 </section>

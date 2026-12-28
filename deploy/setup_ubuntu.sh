@@ -24,7 +24,7 @@ fi
 "${VENV_DIR}/bin/pip" install --upgrade pip
 "${VENV_DIR}/bin/pip" install -r "${REPO_DIR}/requirements.txt"
 
-echo "=== 5. 安装 systemd 服务与 Caddyfile ==="
+echo "=== 5. 安装 systemd 服务（Caddyfile 按手册单独配置） ==="
 sudo cp "${REPO_DIR}/deploy/gunicorn.service" /etc/systemd/system/
 sudo cp "${REPO_DIR}/deploy/courseware-worker.service" /etc/systemd/system/
 sudo systemctl daemon-reload

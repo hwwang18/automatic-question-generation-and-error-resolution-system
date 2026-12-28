@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from django.db.backends.signals import connection_created
-from django.dispatch import receiver
 
 _PRAGMAS = (
     "PRAGMA journal_mode=WAL;",
@@ -18,30 +17,21 @@ _PRAGMAS = (
     "PRAGMA foreign_keys=ON;",
 )
 
-_registered = False
-
-
-@receiver(connection_created)
 def _apply_sqlite_pragmas(sender, connection, **kwargs) -> None:  # noqa: ANN001
     if connection.vendor != "sqlite":
         return
     with connection.cursor() as cursor:
         for statement in _PRAGMAS:
-            try:
-                cursor.execute(statement)
-            except Exception:  # pragma: no cover - 内存库不支持 WAL
-                # 测试用 ``:memory:`` 数据库对 PRAGMA journal_mode=WAL 会返回 memory，
-                # 这里静默忽略，不影响功能。
-                pass
+            cursor.execute(statement)
+            if statement.startswith("PRAGMA journal_mode"):
+                mode = cursor.fetchone()[0].lower()
+                # SQLite 内存库无法启用 WAL，文件库必须确实启用。
+                name = str(connection.settings_dict["NAME"])
+                memory_db = name == ":memory:" or (name.startswith("file:") and "mode=memory" in name)
+                if mode != "wal" and not (memory_db and mode == "memory"):
+                    raise RuntimeError(f"SQLite WAL 启用失败：实际模式为 {mode}")
 
 
 def register_sqlite_pragmas() -> None:
-    """幂等注册（``ready()`` 在测试中可能被多次调用）。"""
-    global _registered
-    if _registered:
-        return
-    connection_created.connect(
-        _apply_sqlite_pragmas,
-        dispatch_uid="app.db.sqlite_pragmas",
-    )
-    _registered = True
+    """以固定标识幂等注册连接处理器。"""
+    connection_created.connect(_apply_sqlite_pragmas, dispatch_uid="app.db.sqlite_pragmas")

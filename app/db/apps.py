@@ -13,6 +13,6 @@ class DbConfig(AppConfig):
 
     def ready(self) -> None:
         # 注册 SQLite PRAGMA（WAL + busy_timeout），保证建库 Worker 与 Web 并发写
-        from app.db import signals  # noqa: F401  （导入即注册）
+        from app.db import signals
 
         signals.register_sqlite_pragmas()

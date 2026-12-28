@@ -83,6 +83,8 @@ class DefaultWrongFSM:
             item.sources.append(WrongItemSource(
                 attempt_id=attempt.attempt_id, cycle_no=item.cycle_no,
             ))
+        elif item.state == "RESOLVED":
+            kind = "REVISIT_OK"
         else:
             if assignment is None:
                 raise InvalidTransition("只有变式答对可以消解")
@@ -119,6 +121,12 @@ class DefaultWrongFSM:
     def _validate_assignment(item, attempt, question, assignment):
         if item is None or assignment.wrong_id != item.wrong_id:
             raise InvalidTransition("变式不属于该错题项")
+        expected = {"PENDING": "practice", "BLOCKED": "recovery",
+                    "STUBBORN": "review", "RESOLVED": "review"}
+        if assignment.kind != expected[item.state]:
+            raise InvalidTransition("分配类型与错题状态不符")
+        if item.state in ("PENDING", "BLOCKED") and item.variant_count >= item.max_variants:
+            raise InvalidTransition("本轮次数已用完")
         if assignment.consumed or assignment.cycle_no != item.cycle_no:
             raise InvalidTransition("变式已使用或轮次已过期")
         if assignment.q_id != question.q_id or assignment.assignment_id != attempt.variant_assignment_id:

@@ -146,29 +146,15 @@ def locate_quote(
                 occurrence=0,
             )
 
-    # 2b. Normalized 跨相邻双块拼接匹配（方案 B）
+    # 单锚点契约无法表达跨块片段，暂不将其标为可投放。
     for i in range(len(prepared) - 1):
         b1, norm1, _ = prepared[i]
         b2, norm2, _ = prepared[i + 1]
-        if b1.document_id != b2.document_id or not norm1 or not norm2:
-            continue
-        for sep in ("", " "):
-            joined = norm1 + sep + norm2
-            pos = joined.find(norm_quote)
-            if pos != -1:
-                match_end = pos + len(norm_quote)
-                # 确认确实跨越了两个 block 的边界
-                if pos < len(norm1) < match_end:
-                    return Anchor(
-                        document_id=b1.document_id,
-                        page=b1.page,
-                        block_id=b1.block_id,
-                        start=pos,
-                        end=len(norm1),
-                        quote=cleaned_quote,
-                        match="normalized",
-                        occurrence=0,
-                    )
+        if b1.document_id == b2.document_id and norm1 and norm2:
+            for sep in ("", " "):
+                pos = (norm1 + sep + norm2).find(norm_quote)
+                if pos >= 0 and pos < len(norm1) < pos + len(norm_quote):
+                    return None
 
     # 3. Fuzzy 匹配（仅用于排查/人工复核，不直接投放学生）
     best_score = 0.0

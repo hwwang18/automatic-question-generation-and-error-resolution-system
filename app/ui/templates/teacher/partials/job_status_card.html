@@ -8,6 +8,21 @@
   <div class="job-status__top"><h2>处理状态</h2><span class="badge badge--{{ job.status }}">{{ job.status }}</span></div>
   <p>当前阶段：<strong>{{ job.progress_stage }}</strong></p>
 
+  <p>重试次数：{{ job.retry_count }}</p>
+  {% for attempt in job.diagnostics.history %}<p>此前构建 {{ forloop.counter }}（{{ attempt.failure.stage|default:"未知阶段" }}）：{{ attempt.failure.message|default:"已中断或结束" }}</p>{% endfor %}
+  {% if job.diagnostics.failure %}<p>失败阶段：{{ job.diagnostics.failure.stage }}</p>{% endif %}
+  {% if job.diagnostics.parse %}
+    <p>解析：共 {{ job.diagnostics.parse.total_pages }} 页；跳过页 {{ job.diagnostics.parse.skipped_pages|join:", "|default:"无" }}；需 OCR 页 {{ job.diagnostics.parse.needs_ocr_pages|join:", "|default:"无" }}。</p>
+    {% for warning in job.diagnostics.parse.warnings %}<p>解析提示：{{ warning }}</p>{% endfor %}
+  {% endif %}
+  {% if job.diagnostics.extraction %}
+    <p>抽取：有效知识点 {{ job.diagnostics.active_kps }}；小节 {{ job.diagnostics.extraction.total_sections }}，有候选 {{ job.diagnostics.extraction.sections_with_candidates }}，无候选 {{ job.diagnostics.extraction.sections_without_candidates }}，失败 {{ job.diagnostics.extraction.sections_failed }}。</p>
+    <p>引文分档：精确 {{ job.diagnostics.extraction.exact_count }}，归一化 {{ job.diagnostics.extraction.normalized_count }}，模糊 {{ job.diagnostics.extraction.fuzzy_count }}，失败 {{ job.diagnostics.extraction.failed_quote_count }}。</p>
+  {% endif %}
+  {% if job.diagnostics.authoring %}
+    <p>出题候选：可投放 {{ job.diagnostics.authoring.active }}，待复核 {{ job.diagnostics.authoring.needs_review }}。</p>
+    {% for candidate in job.diagnostics.authoring.candidates %}<p>待复核：{{ candidate.stem }}</p>{% endfor %}
+  {% endif %}
   {% if should_poll %}
     <div class="job-progress" role="progressbar" aria-label="正在建库"><div class="job-progress__bar"></div></div>
     <p class="small">后台正在处理课件与出题，页面每 2 秒自动刷新进度……</p>
@@ -16,9 +31,11 @@
     <p><a class="button" href="/teacher/classes/{{ classroom.class_id }}/questions/">抽检已开放题目 →</a></p>
   {% else %}
     <p class="alert alert--error"><strong>异常信息：</strong>{{ job.error_message|default:"建库未完成" }}</p>
+    {% if job.retry_count < 3 %}
     <form method="post" action="/teacher/classes/{{ classroom.class_id }}/jobs/{{ job.job_id }}/retry/">
       {% csrf_token %}
       <button type="submit">重试建库（沿用原课件版本）</button>
     </form>
+    {% else %}<p>本任务已重试三次，请检查课件与服务后重新上传。</p>{% endif %}
   {% endif %}
 </div>

@@ -172,6 +172,7 @@ class QuestionAuthor(Protocol):
         n: int = 3,
         llm: LLMClient,
         locator: AnchorLocator,
+        run_id: Optional[str] = None,
     ) -> list[Question]:
         """批量出题，校验失败最多重试 2 次，仍失败标为 needs_review。"""
         ...
@@ -186,6 +187,7 @@ class QuestionAuthor(Protocol):
         *,
         llm: LLMClient,
         locator: AnchorLocator,
+        run_id: Optional[str] = None,
     ) -> Optional[Question]:
         """生成同 KP 保真变式，最多重试 2 次；仍失败返回 None 供 A4 迁入 BLOCKED。"""
         ...
@@ -262,6 +264,11 @@ class SubmissionOrchestrator(Protocol):
         latency_s: float,
         variant_assignment_id: Optional[str] = None,
     ) -> SubmissionResponse:
+        ...
+
+
+    def complete_followup(self, *, attempt_id: str, student_id: str,
+                          class_id: str, revisit: bool = False) -> SubmissionResponse:
         ...
 
 

@@ -151,3 +151,24 @@ def test_generate_questions_uses_only_source_blocks(kp, blocks, locator) -> None
     prompt = llm.calls[0]["user_prompt"]
     assert "[第5页/p5-b2]" in prompt
     assert "[第9页/p9-b1]" not in prompt  # 只喂 KP sources 所在页
+
+
+def test_invalid_full_answers_retry_and_trace(kp, blocks, locator):
+    trace = InMemoryTraceLogger()
+    for value in ("A/B", "A because", 1):
+        bad = question_payload()
+        bad["answer"] = value
+        llm = ScriptedLLM([generation_response(bad)] * 3)
+        assert _author(trace).generate_questions_for_kp(kp, blocks, n=1, llm=llm, locator=locator) == []
+    assert any("Q3" in str(record.output) for record in trace.records)
+
+
+def test_prompt_uses_only_trusted_blocks_and_no_summary(kp, blocks, locator):
+    from app.modules.author import _relevant_blocks, _source_text
+    fuzzy = kp.sources[0].model_copy(update={"page": blocks[1].page, "block_id": blocks[1].block_id, "match": "fuzzy"})
+    mixed = kp.model_copy(update={"sources": kp.sources + [fuzzy], "summary": "UNTRUSTED_SUMMARY"})
+    selected = _relevant_blocks(mixed, blocks)
+    assert blocks[1] not in selected
+    assert "UNTRUSTED_SUMMARY" not in _author()._build_generation_prompt(mixed, selected, 1)
+    long = selected[0].model_copy(update={"raw_text": "x" * 13000 + kp.sources[0].quote + "y" * 200})
+    assert kp.sources[0].quote in _source_text([long], mixed)

@@ -41,6 +41,10 @@ class LLMError(RuntimeError):
     """模型调用最终失败（已耗尽重试）。"""
 
 
+class PermanentLLMError(LLMError):
+    """鉴权、参数等永久失败，业务层不得再次请求。"""
+
+
 class _RetryableError(Exception):
     """可重试的临时故障：超时、连接错误、5xx/429、非法 JSON。"""
 
@@ -98,7 +102,8 @@ class DeepSeekClient:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout_s = timeout_s
-        self.max_retries = max(0, max_retries)
+        self.max_retries = min(1, max(0, max_retries))
+        self.deadline = None
         self.trace = trace or NullTraceLogger()
         self.sleep = sleep
         self.cost_per_1k_tokens = cost_per_1k_tokens
@@ -135,6 +140,8 @@ class DeepSeekClient:
         for attempt in range(1, attempts + 1):
             started = time.perf_counter()
             try:
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    raise PermanentLLMError("本次在线请求预算已用完")
                 data = self._post(payload)
                 content = _extract_content(data)
                 parsed = parse_json_object(content)
@@ -164,7 +171,7 @@ class DeepSeekClient:
                     validation="error",
                     started=started,
                 )
-                raise LLMError(str(exc)) from exc
+                raise PermanentLLMError(str(exc)) from exc
 
             self._trace(
                 run_id=run_id,
@@ -198,14 +205,15 @@ class DeepSeekClient:
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
                 },
-                timeout=self.timeout_s,
+                timeout=(self.timeout_s if self.deadline is None else
+                         min(self.timeout_s, max(0.1, self.deadline - time.monotonic()))),
             )
         except (httpx.TimeoutException, httpx.TransportError):
             raise
         if response.status_code >= 500 or response.status_code == 429:
-            raise _RetryableError(f"HTTP {response.status_code}: {response.text[:200]}")
+            raise _RetryableError(f"HTTP {response.status_code}")
         if response.status_code >= 400:
-            raise _NonRetryable(f"HTTP {response.status_code}: {response.text[:200]}")
+            raise _NonRetryable(f"HTTP {response.status_code}")
         try:
             return response.json()
         except ValueError as exc:

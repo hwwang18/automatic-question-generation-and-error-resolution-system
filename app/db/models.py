@@ -223,6 +223,9 @@ class BuildJobStatus(models.TextChoices):
 
 
 class BuildJob(models.Model):
+    diagnostics = models.JSONField(default=dict)
+    retry_count = models.PositiveIntegerField(default=0)
+    run_token = models.CharField(max_length=64, default="", blank=True)
     job_id = models.CharField(primary_key=True, max_length=64, editable=False)
     document = models.ForeignKey(
         Document, on_delete=models.PROTECT, related_name="jobs"
@@ -447,7 +450,17 @@ class Feedback(models.Model):
         verbose_name_plural = "讲解"
 
 
+class QuestionReview(models.Model):
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="reviews")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    decision = models.CharField(max_length=16)
+    note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class WrongItem(models.Model):
+    generation_token = models.CharField(max_length=64, default="", blank=True)
+    generation_until = models.DateTimeField(null=True, blank=True)
     wrong_id = models.CharField(primary_key=True, max_length=64, editable=False)
     student = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="wrong_items"
@@ -492,12 +505,17 @@ class WrongEventType(models.TextChoices):
     SOURCE_ADDED = "SOURCE_ADDED", "新增来源"
     VARIANT_WRONG = "VARIANT_WRONG", "变式答错"
     STUBBORN = "STUBBORN", "顽固"
+    REVISIT_OK = "REVISIT_OK", "回访正确"
     REOPEN = "REOPEN", "重开"
     BLOCKED = "BLOCKED", "阻塞"
     RESOLVED = "RESOLVED", "消解"
 
 
 class WrongEvent(models.Model):
+    before_state = models.CharField(max_length=16, blank=True, default="")
+    after_state = models.CharField(max_length=16, blank=True, default="")
+    question_ref = models.CharField(max_length=128, blank=True, default="")
+    policy_limit = models.PositiveIntegerField(null=True)
     wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="events")
     at = models.DateTimeField()
     type = models.CharField(max_length=16, choices=WrongEventType.choices)
@@ -509,12 +527,13 @@ class WrongEvent(models.Model):
 
     class Meta:
         db_table = "app_wrong_event"
-        ordering = ["at", "id"]
+        ordering = ["id"]
         verbose_name = "错题事件"
         verbose_name_plural = "错题事件"
 
 
 class VariantAssignment(models.Model):
+    revoked = models.BooleanField(default=False)
     assignment_id = models.CharField(primary_key=True, max_length=64, editable=False)
     wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="assignments")
     cycle_no = models.PositiveIntegerField(default=1)
@@ -525,6 +544,9 @@ class VariantAssignment(models.Model):
 
     class Meta:
         db_table = "app_variant_assignment"
+        constraints = [models.UniqueConstraint(
+            fields=["wrong", "cycle_no"], condition=models.Q(consumed=False, revoked=False),
+            name="one_open_variant_per_cycle")]
         unique_together = [("wrong", "cycle_no", "question")]
         verbose_name = "变式分配"
         verbose_name_plural = "变式分配"
@@ -557,6 +579,7 @@ class ReviewReport(models.Model):
 
 
 class ReviewPlan(models.Model):
+    report = models.OneToOneField(ReviewReport, on_delete=models.CASCADE, null=True, related_name="plan")
     plan_id = models.CharField(primary_key=True, max_length=64, editable=False)
     student = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="review_plans"

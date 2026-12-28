@@ -31,6 +31,7 @@ WrongEventType = Literal[
     "SOURCE_ADDED",
     "VARIANT_WRONG",
     "STUBBORN",
+    "REVISIT_OK",
     "REOPEN",
     "BLOCKED",
     "RESOLVED",
@@ -159,6 +160,9 @@ class BuildJob(BaseModel):
     kp_count: int = 0
     active_question_count: int = 0
     needs_review_count: int = 0
+    diagnostics: dict = Field(default_factory=dict)
+    retry_count: int = 0
+    run_token: str = ""
     error_message: str = ""
     created_at: datetime
     updated_at: datetime

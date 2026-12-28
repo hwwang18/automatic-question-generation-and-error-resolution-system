@@ -21,3 +21,24 @@
 - **修复方式**（含 Commit ID）：
   1. ...
 - **复验结论**：（如 `pytest tests/test_fsm.py` 全绿，通过）
+
+## 3. CR-20261228-01　自动化工程审查与修复记录
+
+基线为 main 的 09ed58a，整改在未提交工作区完成。审查由 Codex 主代理和三个专项子代理执行，角色分工为题目与引文、建库与端到端测试、部署与评测。主代理负责复现、数据迁移、在线编排、视图、集成复核和文档。这里不代签甲乙丙的人工交叉评审。
+
+| 环节 | 记录 |
+|---|---|
+| 问题 | [原始评审](archive/audit/软件工程评审报告.md) 与 [七个旧行为断言](archive/audit/review_probes.py)，原行号对应 09ed58a |
+| 修复 | [逐项方案、修改范围及遗留项](archive/remediation/整改方案与实施记录.md)，提交号待实际提交后补入 |
+| 复验 | [正式测试报告](测试报告.md)、[整改测试记录](archive/remediation/整改测试报告.md)、[原始输出](archive/remediation/整改回归结果.txt)、[反向回归](../tests/test_review_regressions.py)、[迁移演练](../scripts/verify_review_migration.py) |
+
+### 契约变更提案 v0.2（待三名成员确认）
+
+| 范围 | 影响 | 兼容策略 |
+|---|---|---|
+| BuildJob 增加 diagnostics、retry_count、run_token | 建库、教师任务页、存储协议 | 有默认值，执行代号不展示到页面 |
+| QuestionAuthor 两个方法可传 run_id，SubmissionOrchestrator 增加 complete_followup 和 revisit | A2、Worker、学生端、测试桩 | 可选参数，原始提交协议不变 |
+| WrongEventType 增加 REVISIT_OK，事件附加前后状态和题目引用 | A4、事件回放和离线评测 | 旧事件保留，未知信息留空 |
+| 迁移 0003 增加撤销标志、分配唯一约束、生成认领、抽检记录与计划外键 | 数据库、教师端、学生端 | 存量分配清理规则、备份和回滚见总表 |
+
+建议由甲复核建库与部署，乙复核抽检、权限和迁移，丙复核状态机和复盘。各成员实际复核后填写日期、问题、修复提交、验证命令及签名。当前三方确认、PR 链接和发布标签均待补。

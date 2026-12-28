@@ -33,7 +33,7 @@ def student_weakness(items, attempts, kp_info: dict, policy: PolicyConfig | None
         kp = kp_info.get(kp_id)
         row["title"] = getattr(kp, "title", kp_id)
         row["pages"] = sorted({source.get("page") for source in getattr(kp, "sources", [])
-                               if isinstance(source, dict) and source.get("page")})
+                               if isinstance(source, dict) and source.get("match") in ("exact", "normalized") and source.get("page")})
         row["weakness"] = (policy.stubborn_weight * row["stubborn"]
             + policy.unresolved_weight * row["unresolved"]
             + policy.recent_weight * row["recent"]
@@ -50,6 +50,7 @@ def class_weakness(items, attempts, kp_info: dict, student_count: int,
     unresolved: dict[str, set] = defaultdict(set)
     stubborn: dict[str, set] = defaultdict(set)
     recent: dict[str, set] = defaultdict(set)
+    blocked = Counter(item.kp_id for item in items if item.state == "BLOCKED")
     wrong_options: dict[str, Counter] = defaultdict(Counter)
     for item in items:
         if item.state in ("PENDING", "BLOCKED"):
@@ -58,7 +59,7 @@ def class_weakness(items, attempts, kp_info: dict, student_count: int,
             stubborn[item.kp_id].add(item.student_id)
     for attempt in attempts:
         if not attempt.is_correct:
-            wrong_options[attempt.kp_id][attempt.answer] += 1
+            wrong_options[attempt.kp_id][(attempt.q_id, attempt.answer)] += 1
             if attempt.created_at >= cutoff:
                 recent[attempt.kp_id].add(attempt.student_id)
     result = []
@@ -69,11 +70,15 @@ def class_weakness(items, attempts, kp_info: dict, student_count: int,
         option_counts = wrong_options[kp_id]
         top = sorted(option_counts, key=lambda key: (-option_counts[key], key))
         result.append(dict(kp_id=kp_id, title=kp.title,
-            unresolved_rate=round(u, 4), stubborn_rate=round(s, 4),
-            recent_wrong_rate=round(r, 4),
+            blocked=blocked[kp_id], unresolved_count=len(unresolved[kp_id]),
+            stubborn_count=len(stubborn[kp_id]), students=student_count,
+            unresolved_rate=round(u, 4) if student_count else None,
+            stubborn_rate=round(s, 4) if student_count else None,
+            recent_wrong_rate=round(r, 4) if student_count else None,
             weakness=round(policy.stubborn_weight * s + policy.unresolved_weight * u
                            + policy.recent_weight * r, 4),
-            top_wrong_option=top[0] if top else None,
+            top_wrong_question=top[0][0] if top else None,
+            top_wrong_option=top[0][1] if top else None,
             pages=sorted({source.get("page") for source in (kp.sources or [])
-                          if isinstance(source, dict) and source.get("page")})))
+                          if isinstance(source, dict) and source.get("match") in ("exact", "normalized") and source.get("page")})))
     return sorted(result, key=lambda row: (-row["weakness"], row["kp_id"]))
