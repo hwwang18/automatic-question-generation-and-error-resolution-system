@@ -21,6 +21,7 @@
       {% if question %}
         <form id="practice-form" class="question-card" method="post" action="{% url 'student_submit' classroom.class_id question.q_id %}"
               hx-post="{% url 'student_submit' classroom.class_id question.q_id %}" hx-target="#answer-result"
+              hx-on::after-request="htmx.trigger(document.body, 'rail-refresh')"
               hx-disabled-elt="find button[type=submit]">
           {% csrf_token %}
           <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
@@ -100,98 +101,7 @@
     </div>
 
     <!-- 右侧 sticky 6 列答题卡矩阵 -->
-    <aside id="question-rail" class="nav-panel" aria-label="应做题目清单">
-      <div class="nav-panel__head">
-        <h2>应做题目清单</h2>
-        <button type="button" class="button button--quiet button--sm rail-mobile-toggle" onclick="document.getElementById('question-rail').classList.toggle('is-collapsed')">展开/收起</button>
-      </div>
-      <div class="nav-panel__body">
-        <div class="rail-progress-wrap">
-          <div class="rail-stats">
-            <span>已完成 <strong>{{ rail.done_count_all }}</strong> / {{ rail.base_total }}</span>
-            <span>待做 <strong>{{ rail.todo_count }}</strong></span>
-          </div>
-          <div class="rail-bar"><div class="rail-bar__fill" style="width: {{ rail.done_pct }}%"></div></div>
-        </div>
-
-        <div class="matrix-legend" aria-hidden="true">
-          <span class="legend-item"><span class="legend-swatch"></span>未做</span>
-          <span class="legend-item"><span class="legend-swatch legend-swatch--current"></span>当前</span>
-          <span class="legend-item"><span class="legend-swatch legend-swatch--correct"></span>答对</span>
-          <span class="legend-item"><span class="legend-swatch legend-swatch--wrong"></span>答错</span>
-        </div>
-
-        {% if rail.rail_docs|length > 1 %}
-        <select id="rail-doc-filter" class="rail-doc-select" aria-label="按课件筛选题目">
-          <option value="">全部课件（{{ rail.total_count }} 题）</option>
-          {% for d in rail.rail_docs %}
-            <option value="{{ d.doc_id }}" {% if active_doc_filter == d.doc_id %}selected{% endif %}>{{ d.doc_name }}（{{ d.count }}）</option>
-          {% endfor %}
-        </select>
-        {% endif %}
-
-        {% if rail.variant_items %}
-        <div class="variant-strip" aria-label="待做错题变式">
-          {% for item in rail.variant_items %}
-            <a class="variant-pill {% if item.is_current %}variant-pill--current{% endif %}"
-               data-doc="{{ item.doc_id }}"
-               data-state="todo"
-               data-variant="1"
-               href="{{ item.url }}"
-               title="{{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}">
-              ★ {{ item.number }}
-            </a>
-          {% endfor %}
-        </div>
-        {% endif %}
-
-        {% if rail.items %}
-        <div class="rail-controls">
-          <div class="rail-filters" role="group" aria-label="状态筛选">
-            <button type="button" class="rail-filter rail-filter--active" data-rail-filter="all">全部</button>
-            <button type="button" class="rail-filter" data-rail-filter="todo">未做</button>
-            <button type="button" class="rail-filter" data-rail-filter="done">已做</button>
-            {% if rail.variant_items %}
-              <button type="button" class="rail-filter" data-rail-filter="variant">变式</button>
-            {% endif %}
-          </div>
-          <div class="segmented" role="group" aria-label="题单视图">
-            <button type="button" class="segmented__btn segmented__btn--active" style="padding:2px 8px;font-size:.73rem" data-view-toggle="grid">矩阵</button>
-            <button type="button" class="segmented__btn" style="padding:2px 8px;font-size:.73rem" data-view-toggle="list">清单</button>
-          </div>
-        </div>
-
-        <ul class="q-grid" id="rail-grid">
-          {% for item in rail.base_items %}
-            <li data-state="{{ item.state }}" data-variant="0" data-doc="{{ item.doc_id }}">
-              <a class="q-tile q-tile--{{ item.state }} {% if item.is_current %}q-tile--current{% endif %}"
-                 href="{{ item.url }}"
-                 title="{{ item.number }} · {{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}"
-                 {% if item.is_current %}aria-current="page"{% endif %}>{{ item.number }}</a>
-            </li>
-          {% endfor %}
-        </ul>
-
-        <ul class="rail-list is-hidden" id="rail-list">
-          {% for item in rail.base_items %}
-            <li data-state="{{ item.state }}" data-variant="0" data-doc="{{ item.doc_id }}">
-              <a class="rail-item rail-item--{{ item.state }} {% if item.is_current %}rail-item--current{% endif %}"
-                 href="{{ item.url }}"
-                 {% if item.is_current %}aria-current="page"{% endif %}>
-                <span class="rail-dot" aria-hidden="true">{% if item.state == 'correct' %}✓{% elif item.state == 'wrong' %}✗{% else %}{{ item.number }}{% endif %}</span>
-                <span class="rail-item__body">
-                  <span class="rail-item__title">{{ item.number }} · {{ item.kp_title }}</span>
-                  <span class="rail-item__meta">{% if item.state == 'correct' %}已答对{% elif item.state == 'wrong' %}已答错{% else %}未做{% endif %}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}</span>
-                </span>
-              </a>
-            </li>
-          {% endfor %}
-        </ul>
-        {% else %}
-          <p class="small muted">当前班级还没有开放的题目。</p>
-        {% endif %}
-      </div>
-    </aside>
+    {% include "student/partials/question_rail.html" %}
   </div>
 </section>
 {% endblock %}
@@ -221,30 +131,20 @@
     });
   }
 
-  document.querySelectorAll('[data-rail-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeStateFilter = btn.dataset.railFilter;
+  document.addEventListener('click', (e) => {
+    const filterBtn = e.target.closest('[data-rail-filter]');
+    if (filterBtn) {
+      activeStateFilter = filterBtn.dataset.railFilter;
       document.querySelectorAll('[data-rail-filter]').forEach((b) => b.classList.remove('rail-filter--active'));
-      btn.classList.add('rail-filter--active');
+      filterBtn.classList.add('rail-filter--active');
       applyRailFilters();
-    });
-  });
-
-  const docSelect = document.getElementById('rail-doc-filter');
-  if (docSelect) {
-    activeDocFilter = docSelect.value;
-    if (activeDocFilter) applyRailFilters();
-    docSelect.addEventListener('change', () => {
-      activeDocFilter = docSelect.value;
-      applyRailFilters();
-    });
-  }
-
-  document.querySelectorAll('[data-view-toggle]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mode = btn.dataset.viewToggle;
+      return;
+    }
+    const viewBtn = e.target.closest('[data-view-toggle]');
+    if (viewBtn) {
+      const mode = viewBtn.dataset.viewToggle;
       document.querySelectorAll('[data-view-toggle]').forEach((b) => {
-        b.classList.toggle('segmented__btn--active', b === btn);
+        b.classList.toggle('segmented__btn--active', b === viewBtn);
       });
       const grid = document.getElementById('rail-grid');
       const list = document.getElementById('rail-list');
@@ -252,7 +152,27 @@
         grid.classList.toggle('is-hidden', mode !== 'grid');
         list.classList.toggle('is-hidden', mode !== 'list');
       }
-    });
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target && e.target.id === 'rail-doc-filter') {
+      activeDocFilter = e.target.value;
+      applyRailFilters();
+    }
+  });
+
+  const docSelect = document.getElementById('rail-doc-filter');
+  if (docSelect) {
+    activeDocFilter = docSelect.value;
+    if (activeDocFilter) applyRailFilters();
+  }
+
+  // 作答或讲解生成后题单（含变式入口）会被服务端重新渲染；事件委托保证新节点仍可用
+  document.body.addEventListener('htmx:afterSwap', () => {
+    activeStateFilter = 'all';
+    activeDocFilter = '';
+    applyRailFilters();
   });
 
   document.addEventListener('keydown', (e) => {

@@ -179,6 +179,7 @@ def _build_student_question_rail(
         "variant_todo_count": variant_todo_count,
         "prev_todo_url": prev_todo_url,
         "next_todo_url": next_todo_url,
+        "current_q_id": current_q_id or "",
     }
 
 
@@ -347,6 +348,23 @@ def class_home(request, class_id):
         "wrong_open": wrong_open,
         "resolved_count": resolved_count,
         "history_count": history_count,
+    })
+
+
+@student_required
+@require_GET
+def rail_partial(request, class_id):
+    """HTMX 局部刷新右侧答题卡（作答后由服务端重建，移除已消费的变式入口）。"""
+    account = current_account(request)
+    classroom = auth_service.get_authorized_class(account, class_id)
+    current_q_id = request.GET.get("current") or None
+    rail = _build_student_question_rail(
+        account.user_id, class_id, current_q_id=current_q_id
+    )
+    return render(request, "student/partials/question_rail.html", {
+        "classroom": classroom,
+        "rail": rail,
+        "active_doc_filter": request.GET.get("doc", "").strip(),
     })
 
 
@@ -665,6 +683,7 @@ urlpatterns = [
     path("", dashboard, name="student_dashboard"),
     path("classes/<str:class_id>/", class_home, name="student_class_home"),
     path("classes/<str:class_id>/practice/", practice, name="student_practice"),
+    path("classes/<str:class_id>/rail/", rail_partial, name="student_rail"),
     path("classes/<str:class_id>/questions/<str:q_id>/", question, name="student_question"),
     path("classes/<str:class_id>/questions/<str:q_id>/submit/", submit, name="student_submit"),
     path("classes/<str:class_id>/attempts/<str:attempt_id>/followup/", followup,
