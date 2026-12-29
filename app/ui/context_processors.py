@@ -31,6 +31,7 @@ _STUDENT_SECTIONS = {
     "student_question": "practice",
     "student_submit": "practice",
     "student_followup": "practice",
+    "student_online_status": "practice",
     "student_history": "history",
     "student_wrong_book": "wrong_book",
     "student_continue_wrong": "wrong_book",
@@ -54,6 +55,12 @@ def navigation(request) -> dict:
     }
     user = getattr(request, "user", None)
     if user is None or not user.is_authenticated:
+        return empty
+
+    match = getattr(request, "resolver_match", None)
+    url_name = match.url_name if match else ""
+    if (request.headers.get("HX-Request") == "true" and url_name in
+            {"student_submit", "student_followup", "student_online_status", "student_rail"}):
         return empty
 
     role = getattr(user, "role", "")
@@ -90,7 +97,9 @@ def navigation(request) -> dict:
     nav_counts: dict[str, int] = {}
     if sidebar_class is not None:
         cid = sidebar_class.class_id
-        if role == "teacher":
+        if role == "student" and cid in getattr(request, "_student_counts", {}):
+            nav_counts = request._student_counts[cid]
+        elif role == "teacher":
             nav_counts = {
                 "docs": db.Document.objects.filter(classroom_id=cid).count(),
                 "active_jobs": db.BuildJob.objects.filter(
@@ -105,20 +114,16 @@ def navigation(request) -> dict:
                 ).count(),
             }
         elif role == "student":
-            base_qs = (
-                published_questions(cid).filter(variant_of__isnull=True)
-                .exclude(attempts__student_id=user.pk)
-                .values_list("evidence", flat=True)
-            )
-            todo_base = sum(1 for ev in base_qs if _is_student_ready_evidence(ev))
+            base_qs = (published_questions(cid).filter(variant_of__isnull=True,
+                evidence__match__in=["exact", "normalized"])
+                .exclude(attempts__student_id=user.pk))
+            todo_base = base_qs.count()
             todo_variants = db.VariantAssignment.objects.filter(
-                wrong__student_id=user.pk,
-                wrong__classroom_id=cid,
-                cycle_no=F("wrong__cycle_no"),
-                consumed=False,
-                revoked=False,
-                question__status="active",
-            ).count()
+                wrong__student_id=user.pk, wrong__classroom_id=cid,
+                cycle_no=F("wrong__cycle_no"), consumed=False, revoked=False,
+                question__status="active", question__evidence__match__in=["exact", "normalized"],
+            ).exclude(question__evidence__document_id__in=db.Document.objects.filter(
+                classroom_id=cid, publication_enabled=False).values_list("pk", flat=True)).count()
             nav_counts = {
                 "todo": todo_base + todo_variants,
                 "history": db.Attempt.objects.filter(

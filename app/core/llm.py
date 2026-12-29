@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal, Optional, Protocol
 
 import httpx
 
+from app.core.budget import PromptBudget, request_metadata
 from app.core.ids import new_run_id
 from app.core.schemas import TraceRecord
 from app.core.trace import JsonlTraceLogger, NullTraceLogger, utcnow
@@ -112,9 +113,11 @@ class DeepSeekClient:
         http_client: Optional[httpx.Client] = None,
         sleep: Any = time.sleep,
         cost_per_1k_tokens: float = DEFAULT_COST_PER_1K_TOKENS,
+        budget: Optional[PromptBudget] = None,
     ) -> None:
         if not api_key:
             raise LLMError("缺少 DEEPSEEK_API_KEY，无法调用 DeepSeek")
+        self.budget = budget or PromptBudget()
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -151,7 +154,9 @@ class DeepSeekClient:
             "temperature": temperature,
             "response_format": {"type": "json_object"},
             "stream": False,
+            "max_tokens": self.budget.output_reserve,
         }
+        self.budget.require(system_prompt, user_prompt, metadata=request_metadata(self, temperature))
 
         attempts = self.max_retries + 1
         last_error: Optional[Exception] = None
@@ -328,7 +333,9 @@ class MockLLM:
         responses: Optional[dict[str, Any]] = None,
         *,
         trace: Optional[Any] = None,
+        budget: Optional[PromptBudget] = None,
     ) -> None:
+        self.budget = budget or PromptBudget()
         self.responses = {**_DEFAULT_MOCK_RESPONSES, **(responses or {})}
         self.trace = trace or NullTraceLogger()
         self.calls: list[dict[str, Any]] = []
@@ -343,6 +350,7 @@ class MockLLM:
         temperature: float = 0.2,
         run_id: Optional[str] = None,
     ) -> dict:
+        self.budget.require(system_prompt, user_prompt, metadata=request_metadata(self, temperature))
         run_id = run_id or new_run_id("mock")
         self.calls.append(
             {

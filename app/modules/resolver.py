@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from app.db.blocks import block_store
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from django.db import transaction
+from django.db.models import Count, Q
 
 from app.core.anchors import DefaultAnchorLocator
 from app.core.aggregate import class_weakness, student_weakness
@@ -58,13 +59,18 @@ class DefaultReviewAndReportService:
     def rank_student(student_id, class_id, policy, *, attempts=None, items=None):
         if items is None:
             items = db.WrongItem.objects.filter(student_id=student_id, classroom_id=class_id)
-        if attempts is None:
-            attempts = db.Attempt.objects.filter(student_id=student_id,
-                classroom_id=class_id).select_related("question")
         kps = {kp.pk: kp for kp in db.KnowledgePoint.objects.filter(classroom_id=class_id)}
-        ranked = student_weakness(items,
-            [SimpleNamespace(kp_id=a.question.kp_id, is_correct=a.is_correct,
-                             created_at=a.created_at) for a in attempts], kps, policy)
+        if attempts is None:
+            from app.core.aggregate import student_weakness_grouped
+            cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+            rows = (db.Attempt.objects.filter(student_id=student_id, classroom_id=class_id, is_correct=False)
+                    .values("question__kp_id").annotate(total=Count("pk"),
+                        recent=Count("pk", filter=Q(created_at__gte=cutoff))))
+            ranked = student_weakness_grouped(items, rows, kps, policy)
+        else:
+            ranked = student_weakness(items,
+                [SimpleNamespace(kp_id=a.question.kp_id, is_correct=a.is_correct,
+                                 created_at=a.created_at) for a in attempts], kps, policy)
         return ranked, kps
 
     def build_student_review(self, *, student_id: str, class_id: str,
@@ -74,11 +80,10 @@ class DefaultReviewAndReportService:
             memberships__student_id=student_id)
         items = list(db.WrongItem.objects.filter(student_id=student_id,
             classroom_id=class_id))
-        attempts = list(db.Attempt.objects.filter(student_id=student_id,
-            classroom_id=class_id).select_related("question").order_by("-created_at", "-pk"))
+        session_attempts = list(db.Attempt.objects.filter(student_id=student_id,
+            classroom_id=class_id, reviewed_in__isnull=True).select_related("question").order_by("-created_at", "-pk"))
         # 新增作答 = 尚未被任何复盘计入的作答。用显式外键而非时间戳比较，
         # 避免同一微秒撞车导致新作答被漏算（见 Attempt.reviewed_in）。
-        session_attempts = [a for a in attempts if a.reviewed_in_id is None]
         if not session_attempts:
             previous = db.ReviewReport.objects.filter(student_id=student_id,
                 classroom_id=class_id, summary__attempts__gt=0).order_by("-generated_at", "-pk").first()
@@ -91,8 +96,7 @@ class DefaultReviewAndReportService:
                 )) if previous else None,
                 self._plan_schema(plan) if plan else None,
             )
-        ranked, kps = self.rank_student(student_id, class_id, policy,
-            attempts=attempts, items=items)
+        ranked, kps = self.rank_student(student_id, class_id, policy, items=items)
         counts = {state: sum(item.state == state for item in items)
                   for state in ("PENDING", "BLOCKED", "STUBBORN", "RESOLVED")}
         summary = dict(attempts=len(session_attempts),
@@ -200,24 +204,31 @@ class DefaultReviewAndReportService:
         members = classroom.memberships.values("student_id")
         students = members.count()
         kps = {kp.pk: kp for kp in db.KnowledgePoint.objects.filter(classroom_id=class_id)}
-        items = list(db.WrongItem.objects.filter(classroom=classroom, student_id__in=members))
-        attempts = (db.Attempt.objects.filter(classroom=classroom, student_id__in=members)
-                    .select_related("question"))
-        ranked = class_weakness(items,
-            [SimpleNamespace(kp_id=a.question.kp_id, student_id=a.student_id,
-                             q_id=a.question_id, answer=a.answer, is_correct=a.is_correct,
-                             created_at=a.created_at) for a in attempts],
-            kps, students, policy)
+        now = datetime.now(timezone.utc)
+        item_rows = (db.WrongItem.objects.filter(classroom=classroom, student_id__in=members)
+            .values("kp_id").annotate(
+                unresolved=Count("student_id", filter=Q(state__in=("PENDING", "BLOCKED")), distinct=True),
+                stubborn=Count("student_id", filter=Q(state="STUBBORN"), distinct=True),
+                blocked=Count("pk", filter=Q(state="BLOCKED"))))
+        wrong = db.Attempt.objects.filter(classroom=classroom, student_id__in=members, is_correct=False)
+        recent_rows = (wrong.filter(created_at__gte=now - timedelta(days=7))
+            .values("question__kp_id").annotate(count=Count("student_id", distinct=True)))
+        option_rows = (wrong.values("question__kp_id", "question_id", "answer")
+            .annotate(count=Count("pk")).order_by("question__kp_id", "-count", "question_id", "answer"))
+        from app.core.aggregate import class_weakness_grouped
+        ranked = class_weakness_grouped(kps, students, policy, item_rows, recent_rows, option_rows)
+        has_activity = bool(option_rows or item_rows) or db.Attempt.objects.filter(
+            classroom=classroom, student_id__in=members).exists()
         report = ClassReport(class_report_id=new_id(), class_id=class_id,
             course_id=classroom.course_id, generated_at=datetime.now(timezone.utc),
-            students=students, kp_weakness=ranked,
+            students=students, kp_weakness=ranked, has_activity=has_activity,
             item_quality={"active": db.Question.objects.filter(kp__classroom_id=class_id,
                                                                   status="active").count(),
                           "needs_review": db.Question.objects.filter(kp__classroom_id=class_id,
                                                                         status="needs_review").count(),
                           "rejected": db.Question.objects.filter(kp__classroom_id=class_id,
                                                                     status="rejected").count(),
-                          "blocked": sum(item.state == "BLOCKED" for item in items)})
+                          "blocked": sum(row["blocked"] for row in ranked)})
         return report
 
 

@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from tests.support import post_and_wait
 import pytest
 from django.utils import timezone
 
@@ -89,9 +90,9 @@ def test_task_start_duplicate_submit_and_resume(course, client, monkeypatch):
     first = tasks.first()
     client.force_login(db.User.objects.get(pk="s01"))
     endpoint = BASE + f"review/tasks/{first.pk}/start/"
-    started = client.post(endpoint)
+    started = post_and_wait(client, endpoint)
     assert started.status_code == 302
-    assert client.post(endpoint).url == started.url
+    assert post_and_wait(client, endpoint).url == started.url
     first.refresh_from_db()
     assert db.VariantAssignment.objects.count() == 1
     variant = first.assignment
@@ -103,7 +104,7 @@ def test_task_start_duplicate_submit_and_resume(course, client, monkeypatch):
     client.force_login(db.User.objects.get(pk="s01"))
     assert "剩余 0 题" in client.get(BASE + "review/").content.decode()
     submit(service, "reopen")
-    assert client.post(endpoint).status_code == 409
+    assert post_and_wait(client, endpoint).status_code == 409
 
 
 def test_review_reuse_and_independent_replan(course, client):
@@ -136,12 +137,12 @@ def test_reopen_rejects_unconsumed_old_round_task(course, client, monkeypatch):
     monkeypatch.setattr(student, "submission_orchestrator", service)
     client.force_login(db.User.objects.get(pk="s01"))
     endpoint = BASE + f"review/tasks/{task.pk}/start/"
-    assert client.post(endpoint).status_code == 302
+    assert post_and_wait(client, endpoint).status_code == 302
     task.refresh_from_db()
     submit(service, "new-cycle", q_id="q1")
     task.refresh_from_db()
     assert task.status == "invalid"
-    assert client.post(endpoint).status_code == 409
+    assert post_and_wait(client, endpoint).status_code == 409
     variant = task.assignment
     response = client.post(BASE + f"questions/{variant.question_id}/submit/", {
         "attempt_id": "late", "selected_option": "A", "variant_assignment_id": variant.pk,
@@ -166,14 +167,14 @@ def test_revisit_opens_at_boundary(course, client, monkeypatch, settings):
     client.force_login(db.User.objects.get(pk="s01"))
     endpoint = BASE + f"review/tasks/{task.pk}/start/"
     monkeypatch.setattr(timezone, "now", lambda: task.available_at - timedelta(seconds=1))
-    assert client.post(endpoint).status_code == 409
+    assert post_and_wait(client, endpoint).status_code == 409
     llm = MockLLM(responses={"A2": {"question": question_payload(
         stem="回访时怎样判断另一组数据的模型表现？", quote="训练与验证")}})
     monkeypatch.setattr(student, "submission_orchestrator", DefaultSubmissionOrchestrator(llm=llm))
     monkeypatch.setattr(timezone, "now", lambda: task.available_at)
-    started = client.post(endpoint)
+    started = post_and_wait(client, endpoint)
     assert started.status_code == 302
-    assert client.post(endpoint).url == started.url
+    assert post_and_wait(client, endpoint).url == started.url
     assert db.VariantAssignment.objects.count() == 1
 
 
@@ -197,7 +198,9 @@ def test_resume_after_five_tasks_and_competing_start(course, client, monkeypatch
         def generate_variant(self, kp, blocks, original, axis, seen, **kwargs):
             self.calls += 1
             if self.calls == 1:
-                assert second_client.post(endpoint).status_code == 409
+                competing = second_client.post(endpoint)
+                assert competing.status_code == 202
+                assert db.OnlineJob.objects.filter(status="running").count() == 1
             return original.model_copy(update={"q_id": f"variant-{self.calls}",
                 "variant_of": original.q_id, "variant_axis": axis,
                 "stem": f"新的应用情境 {self.calls}"})
@@ -206,14 +209,14 @@ def test_resume_after_five_tasks_and_competing_start(course, client, monkeypatch
     service = DefaultSubmissionOrchestrator(llm=MockLLM(), author=author)
     monkeypatch.setattr(student, "submission_orchestrator", service)
     for index, task in enumerate(tasks[:5]):
-        assert client.post(BASE + f"review/tasks/{task.pk}/start/").status_code == 302
+        assert post_and_wait(client, BASE + f"review/tasks/{task.pk}/start/").status_code == 302
         task.refresh_from_db()
         submit(service, f"done-{index}", "A", task.assignment.question_id, task.assignment_id)
     assert author.calls == 5
     client.logout()
     client.force_login(db.User.objects.get(pk="s01"))
     assert "剩余 1 题" in client.get(BASE + "review/").content.decode()
-    assert client.post(BASE + f"review/tasks/{tasks[5].pk}/start/").status_code == 302
+    assert post_and_wait(client, BASE + f"review/tasks/{tasks[5].pk}/start/").status_code == 302
 
 
 @pytest.mark.django_db(transaction=True)
@@ -222,7 +225,7 @@ def test_legacy_report_and_plan_survive_migration():
     from django.db.migrations.executor import MigrationExecutor
 
     old = [("db", "0004_document_publication")]
-    new = [("db", "0005_review_execution")]
+    new = MigrationExecutor(connection).loader.graph.leaf_nodes("db")
     executor = MigrationExecutor(connection)
     executor.migrate(old)
     try:

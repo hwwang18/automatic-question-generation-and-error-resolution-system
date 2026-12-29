@@ -18,7 +18,7 @@
 
    ```bash
    sudo caddy validate --config /etc/caddy/Caddyfile
-   sudo systemctl enable --now gunicorn courseware-worker caddy
+   sudo systemctl enable --now gunicorn courseware-worker courseware-online caddy
    ```
 
 5. 在目标机以步骤 3 的同一 `systemd-run` 前缀运行 `manage.py showmigrations` 和 `manage.py shell -c 'from django.conf import settings; print(settings.DATABASES["default"]["NAME"], settings.STATIC_ROOT)'`，核对数据库、迁移状态和静态目录。检查 Caddy 用户可读取静态文件，但不可读取私有上传目录。
@@ -56,3 +56,32 @@ echo "$candidate"
 本版增加 db.0004_document_publication。维护窗口内先暂停 Web 和建库 Worker 写入，保留配套旧代码、数据库一致性备份、课件和必要 Trace。按上方部署环境执行 migrate --noinput、migrate --check 和 check，确认后再启动同版进程。回滚使用匹配的备份和代码，旧版不识别停用开关。迁移默认允许原有课件投放，保留每道题原审核状态。既往批量撤题不会被推断成持续停用。
 
 “停用题目”只撤回当时开放的题目。“停用课件”持续阻止该版本投放，撤销未消费分配并中断排队或运行中的建库任务。重新启用后，原本开放的普通题可再次访问，退回题和旧分配不恢复。中断任务按原有重试次数限制手动重试。已打开的旧作答页须刷新。
+
+## R3 升级和预算
+
+停写并备份数据库、原件、必要 Trace 和对应应用版本，先在隔离副本上执行迁移。db.0006 按班级回填普通题和变式题干指纹。如果同班存在多道同指纹的开放普通题，迁移会列出班级及题号并回滚。请在旧版中核对答案和引文，人工撤回冗余题后重试，不要删题、跳过迁移或直接改迁移记录。停用整份课件会保留题目状态，释放指纹需撤回题目。
+
+默认不执行 OCR。启用前配置 COURSEWARE_OCR_BIN 和中文、英文语言包。各预算变量见 .env.example。单进程同时运行一个 OCR，单页子进程 30 秒，整件 120 秒，最多 30 页，连续失败 3 页即停止，渲染上限 1600 万像素。同步渲染无法中途打断。文字层不受 OCR 停止影响。检查建库 diagnostics.parse 的缺页和警告，抽检公式及符号。
+
+模型请求默认按 32768 上下文、4096 输出预留做保守计量，发送前检查序列化请求的 UTF-8 字节数。预算不足时抽取会重新切片，变式会减少历史；固定部分超限时需检查输入或客户端预算。真实模型限额和性能须在 R8 现场复验。
+
+## R4 在线任务与服务器核验
+
+db.0007 新增在线任务表和作答索引。维护前暂停 Web、建库和在线 Worker，备份同版应用、SQLite、课件与必要 Trace。先在隔离副本执行 `python manage.py migrate --noinput`、`python manage.py migrate --check` 和 `python manage.py check`。旧库经过 db.0006 时仍须先处理重复题。回滚使用同版备份。
+
+Web 提交只负责判分。讲解和复习任务的 POST 返回 202 及 Location，浏览器每 2 秒查询本人进度。在线 Worker 由 `python manage.py online_worker` 启动，单次排查使用 `--once`。部署时将 courseware-online.service 与已有服务一起安装并重新加载 systemd。原 courseware-worker 仅消费建库任务，不能代替在线 Worker。两者须指向同一数据库。排障先查在线服务状态、日志、任务状态与租约，避免输出密钥、题干及作答内容。
+
+### D5 服务器复验（待确认）
+
+.env.example 中并发 2、每人最多 3 项待处理、租约 60 秒、截止 300 秒、最多执行 2 次均为本地试测起点。未核准生产容量或真实模型预算。先在独立副本和无正式凭据的环境中运行。不要把任何线上数据库路径传给 pytest。
+
+```sh
+set -eu
+lab=$(mktemp -d)
+export LLM_MODE=mock DJANGO_DB_PATH="$lab/base.sqlite3" DJANGO_TEST_DB_PATH="$lab/test.sqlite3"
+export TRACE_DIR="$lab/traces" COURSEWARE_ROOT="$lab/uploads"
+export RUN_R4_LOAD=1
+python -m pytest -o addopts= -p no:cacheprovider -s -q --tb=short tests/test_r4_load.py
+```
+
+该命令使用 Django 测试客户端、6 个 Web 线程、2 个在线消费者、30 名学生、15 秒模拟讲解延迟。记录 R4_LOAD 行的两项 P95、失败数、操作系统和 Python 版本。包含线程池排队时间。首页和判分各 10 个探针，最近秩 P95 即各自最大值。用例会在超过 1 秒或 500 毫秒时失败，请保留原始数据。另在隔离的实际服务栈核对 Gunicorn 进程数、数据库磁盘、HTTPS 与独立 Worker 的表现，记录 CPU、内存、队列等待及至少三轮结果。实机指标和真实 API 预算仍待确认。

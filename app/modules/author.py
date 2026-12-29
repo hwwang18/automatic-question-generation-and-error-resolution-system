@@ -107,6 +107,7 @@ class DefaultQuestionAuthor:
         llm,
         locator,
         run_id: Optional[str] = None,
+        decisions: Optional[list[dict]] = None,
     ) -> list[Question]:
         blocks = _relevant_blocks(kp, source_blocks)
         if not blocks or not _source_text(blocks, kp) or n <= 0:
@@ -144,12 +145,18 @@ class DefaultQuestionAuthor:
 
             rejected_this_round: list[Question] = []
             for index, raw in enumerate(raw_items):
+                candidate_id = self._next_qid(kp.kp_id, index)
+                decision = {"kp_id": kp.kp_id, "candidate_id": candidate_id,
+                            "round": _round + 1, "index": index, "match": None,
+                            "passed": False, "reason": "invalid_structure_or_quote"}
+                if decisions is not None:
+                    decisions.append(decision)
                 question = self._coerce_question(
                     raw,
                     kp,
                     blocks,
                     locator,
-                    q_id=self._next_qid(kp.kp_id, index),
+                    q_id=candidate_id,
                 )
                 if question is None:
                     self._trace_validation(run_id, module="A2", q=None, passed=False,
@@ -170,6 +177,8 @@ class DefaultQuestionAuthor:
                     detail="；".join(result.failed_rules),
                     prompt_version=A2_PROMPT_VERSION,
                 )
+                decision.update(match=question.evidence.match, passed=result.passed,
+                                reason="；".join(result.failed_rules))
                 if result.passed:
                     accepted.append(question)
                     accepted_stems.append(question.stem)
@@ -209,7 +218,16 @@ class DefaultQuestionAuthor:
             return None
 
         run_id = run_id or self.trace.new_run_id("A2V")
-        seen = [stem for stem in seen_stems if stem] + [original_question.stem]
+        from app.core.budget import fits_request
+
+        seen = [stem for stem in seen_stems[-20:] if stem]
+        while True:
+            prompt = self._build_variant_prompt(kp, blocks, original_question, target_axis, seen)
+            if fits_request(llm, _A2_VARIANT_SYSTEM_PROMPT, prompt, 0.7):
+                break
+            if not seen:
+                raise ValueError("原题和证据超过变式生成的上下文预算")
+            seen.pop(0)
 
         for _round in range(MAX_ROUNDS):
             try:
@@ -217,9 +235,7 @@ class DefaultQuestionAuthor:
                     module="A2",
                     prompt_version=A2_VARIANT_PROMPT_VERSION,
                     system_prompt=_A2_VARIANT_SYSTEM_PROMPT,
-                    user_prompt=self._build_variant_prompt(
-                        kp, blocks, original_question, target_axis, seen
-                    ),
+                    user_prompt=prompt,
                     temperature=0.7,
                     run_id=run_id,
                 )
@@ -259,7 +275,7 @@ class DefaultQuestionAuthor:
                 question,
                 kp,
                 blocks,
-                seen,
+                [*seen, original_question.stem],
                 locator=locator,
             )
             self._trace_validation(

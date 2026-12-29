@@ -83,3 +83,50 @@ def class_weakness(items, attempts, kp_info: dict, student_count: int,
             pages=sorted({source.get("page") for source in (kp.sources or [])
                           if isinstance(source, dict) and source.get("match") in ("exact", "normalized") and source.get("page")})))
     return sorted(result, key=lambda row: (-row["weakness"], row["kp_id"]))
+
+
+def class_weakness_grouped(kp_info, student_count, policy, item_rows, recent_rows, option_rows):
+    """Compute the same report from database-grouped rows, without loading attempts."""
+    items = {r["kp_id"]: r for r in item_rows}
+    recent = {r["question__kp_id"]: r["count"] for r in recent_rows}
+    top = {}
+    for row in option_rows:
+        top.setdefault(row["question__kp_id"], row)
+    denominator = max(student_count, 1)
+    result = []
+    for kp_id, kp in kp_info.items():
+        item = items.get(kp_id, {})
+        unresolved = item.get("unresolved", 0)
+        stubborn = item.get("stubborn", 0)
+        u, s, r = unresolved / denominator, stubborn / denominator, recent.get(kp_id, 0) / denominator
+        option = top.get(kp_id, {})
+        result.append(dict(kp_id=kp_id, title=kp.title, blocked=item.get("blocked", 0),
+            unresolved_count=unresolved, stubborn_count=stubborn, students=student_count,
+            unresolved_rate=round(u, 4) if student_count else None,
+            stubborn_rate=round(s, 4) if student_count else None,
+            recent_wrong_rate=round(r, 4) if student_count else None,
+            weakness=round(policy.stubborn_weight*s + policy.unresolved_weight*u + policy.recent_weight*r, 4),
+            top_wrong_question=option.get("question_id"), top_wrong_option=option.get("answer"),
+            top_wrong_count=option.get("count", 0),
+            pages=sorted({source.get("page") for source in (kp.sources or [])
+                if isinstance(source, dict) and source.get("match") in ("exact", "normalized") and source.get("page")})))
+    return sorted(result, key=lambda row: (-row["weakness"], row["kp_id"]))
+
+
+def student_weakness_grouped(items, rows, kp_info, policy):
+    grouped = {row["kp_id"]: row for row in student_weakness(items, [], kp_info, policy)}
+    for stats in rows:
+        kp_id = stats["question__kp_id"]
+        row = grouped.get(kp_id)
+        if row is None:
+            kp = kp_info.get(kp_id)
+            row = dict(kp_id=kp_id, unresolved=0, stubborn=0, recent=0, total=0, state="",
+                title=getattr(kp, "title", kp_id),
+                pages=sorted({source.get("page") for source in getattr(kp, "sources", [])
+                    if isinstance(source, dict) and source.get("match") in ("exact", "normalized") and source.get("page")}))
+            grouped[kp_id] = row
+        row["total"] = stats["total"]
+        row["recent"] = stats["recent"]
+        row["weakness"] = (policy.stubborn_weight * row["stubborn"] + policy.unresolved_weight * row["unresolved"]
+                           + policy.recent_weight * row["recent"] + policy.total_weight * row["total"])
+    return sorted(grouped.values(), key=lambda row: (-row["weakness"], row["kp_id"]))

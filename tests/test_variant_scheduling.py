@@ -1,5 +1,6 @@
 """CR-20261229-01 / P1-02：按真实提交、反馈、继续入口逐步验证分配。"""
 
+from tests.support import post_and_wait
 import pytest
 
 from app.core.llm import MockLLM
@@ -69,7 +70,7 @@ def manual(client, action):
     start = client.get(BASE + f"wrong-items/{item.pk}/continue/", follow=True)
     assert start.status_code == 200
     assert f'name="intent" value="{action}"' in start.content.decode()
-    response = client.post(start.request["PATH_INFO"], {"intent": action})
+    response = post_and_wait(client, start.request["PATH_INFO"], {"intent": action})
     assert response.status_code == 200
     return pending().get()
 
@@ -87,7 +88,7 @@ def test_04_third_miss_explains_without_fourth_question(flow, client):
     candidate(flow, 4)
     before = generation_count(flow)
     for _ in range(2):
-        page = client.post(BASE + "attempts/a3/followup/", HTTP_HX_REQUEST="true")
+        page = post_and_wait(client, BASE + "attempts/a3/followup/", HTTP_HX_REQUEST="true")
         assert page.status_code == 200
         assert generation_count(flow) == before and not pending().exists()
         assert "错题讲解" in page.content.decode() and "顽固" in page.content.decode()
@@ -100,7 +101,7 @@ def test_05_stubborn_only_explicit_retest(flow, client):
     candidate(flow, 4)
     before = generation_count(flow)
     for data in ({"intent": "plan"}, {"intent": "recover"}, {"revisit": "1"}):
-        client.post(BASE + "attempts/a3/followup/", data)
+        post_and_wait(client, BASE + "attempts/a3/followup/", data)
         assert generation_count(flow) == before and not pending().exists()
     review = manual(client, "retest")
     assert (review.kind, review.cycle_no) == ("review", 1)

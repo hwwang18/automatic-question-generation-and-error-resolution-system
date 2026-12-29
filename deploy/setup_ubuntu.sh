@@ -27,9 +27,10 @@ fi
 echo "=== 5. 安装 systemd 服务（Caddyfile 按手册单独配置） ==="
 sudo cp "${REPO_DIR}/deploy/gunicorn.service" /etc/systemd/system/
 sudo cp "${REPO_DIR}/deploy/courseware-worker.service" /etc/systemd/system/
+sudo cp "${REPO_DIR}/deploy/courseware-online.service" /etc/systemd/system/
 sudo systemctl daemon-reload
 
 echo "初始化完成。下一步："
 echo "  1) cp ${REPO_DIR}/deploy/.env.example ${APP_ROOT}/.env 并填入真实密钥"
 echo "  2) 执行 Django 迁移与演示账号预置脚本"
-echo "  3) sudo systemctl enable --now gunicorn courseware-worker caddy"
+echo "  3) sudo systemctl enable --now gunicorn courseware-worker courseware-online caddy"

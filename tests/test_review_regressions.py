@@ -270,7 +270,8 @@ def test_revisit_wrong_http(course, client, monkeypatch):
             assert "revisit=1" in start.url
             assert 'name="revisit"' in client.get(start.url).content.decode()
         llm.responses["A2"] = {"question": question_payload(stem=f"练习{step}情境？", quote="训练与验证")}
-        assert client.post(start.url, {"revisit": str(step)}).status_code == 200
+        from tests.support import post_and_wait
+        assert post_and_wait(client, start.url, {"revisit": str(step)}).status_code == 200
         assignment = db.VariantAssignment.objects.get(consumed=False)
         assert post(assignment.question_id, f"try{step}", option, assignment.pk).status_code == 200
         assert post(assignment.question_id, f"duplicate{step}", option, assignment.pk).status_code == 409

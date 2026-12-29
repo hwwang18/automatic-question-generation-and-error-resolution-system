@@ -25,7 +25,7 @@ import signal
 import time
 from typing import Callable, Optional, Protocol
 
-from app.core.validator import normalize
+from app.core.fingerprints import canonical_text, fingerprint
 from app.core.llm import GuardedClient
 from app.modules.author import DefaultQuestionAuthor
 from app.core.anchors import DefaultAnchorLocator
@@ -315,6 +315,7 @@ class CourseBuildWorker:
         run_id: str = "",
         on_progress: Optional[Callable[[int, int], None]] = None,
         client=None,
+        decisions=None,
     ) -> list[Question]:
         active_kps = [kp for kp in kps if kp.status == "active"]
         if not active_kps:
@@ -333,6 +334,7 @@ class CourseBuildWorker:
                 run_id=f"{run_id}_{kp.kp_id}" if run_id else None,
                 llm=self.llm if client is None else client,
                 locator=self.locator,
+                **({"decisions": decisions} if type(self.author) is DefaultQuestionAuthor else {}),
             )
 
         if self.max_workers > 1 and total > 1:
@@ -362,16 +364,20 @@ class CourseBuildWorker:
         seen = set()
         result = []
         for q in sorted((q for group in nested for q in group), key=lambda q: q.status != "active"):
-            key = normalize(q.stem)
-            if key and key not in seen:
+            key = fingerprint(q.stem)
+            if key not in seen:
                 seen.add(key)
                 result.append(q)
+            elif decisions is not None:
+                decisions.append({"candidate_id": q.q_id, "kp_id": q.kp_id,
+                                  "stage": "batch_dedup", "reason": "duplicate_in_batch"})
         return result
 
     def process_task(self, task: BuildJobTask) -> None:
         """执行单个建库任务；任何异常都会记录到任务状态而不导致进程崩溃。"""
         stage = "parsing"
         run_id = f"{task.job_id}_{task.run_token[:12]}"
+        decisions = []
         t0 = time.monotonic()
         logger.info(
             "开始建库任务 job=%s doc=%s type=%s file=%s",
@@ -383,10 +389,22 @@ class CourseBuildWorker:
         try:
             # 阶段 1：文档解析
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="parsing", run_token=task.run_token
+                task.job_id, status="running", progress_stage="parsing", run_token=task.run_token,
+                diagnostics={"run_id": run_id, "document_id": task.document_id},
             )
+            parse_options = {}
+            if isinstance(self.parser, DefaultDocumentParser) and isinstance(self.store, DjangoBuildJobStore):
+                from app.db import models as db
+
+                def cancelled():
+                    return not db.BuildJob.objects.filter(
+                        pk=task.job_id, status="running", run_token=task.run_token,
+                        document__publication_enabled=True,
+                    ).exists()
+
+                parse_options["cancelled"] = cancelled
             chunks, parse_report = self.parser.parse_document(
-                task.file_path, task.file_type, task.document_id
+                task.file_path, task.file_type, task.document_id, **parse_options
             )
             self.store.update_job_progress(task.job_id, status="running", progress_stage="parsing", run_token=task.run_token, diagnostics={"run_id": run_id, "parse": parse_report.model_dump(mode="json")})
             all_blocks = [b for c in chunks for b in c.blocks]
@@ -446,11 +464,11 @@ class CourseBuildWorker:
 
             questions = self._generate_questions_concurrently(
                 kps, all_blocks, task.questions_per_kp, run_id,
-                on_progress=_report_authoring_progress, client=client,
+                on_progress=_report_authoring_progress, client=client, decisions=decisions,
             )
             active_q_count = sum(q.status == "active" for q in questions)
             needs_review_count = sum(q.status == "needs_review" for q in questions)
-            self.store.update_job_progress(task.job_id, status="running", progress_stage="authoring", run_token=task.run_token, diagnostics={"authoring": {"active": active_q_count, "needs_review": needs_review_count, "candidates": [q.model_dump(mode="json") for q in questions if q.status == "needs_review"]}})
+            self.store.update_job_progress(task.job_id, status="running", progress_stage="authoring", run_token=task.run_token, diagnostics={"a2_decisions": decisions, "authoring": {"active": active_q_count, "needs_review": needs_review_count, "candidates": [q.model_dump(mode="json") for q in questions if q.status == "needs_review"]}})
             if not active_q_count:
                 raise RuntimeError("A2 未生成通过自动校验的可投放题目，请检查课件质量或抽检日志")
 
@@ -483,7 +501,7 @@ class CourseBuildWorker:
                 self.store.update_job_progress(
                     task.job_id, status="failed", progress_stage="failed",
                     error_message=str(exc), run_token=task.run_token,
-                    diagnostics={"failure": {"stage": stage, "message": str(exc)}},
+                    diagnostics={"a2_decisions": decisions, "failure": {"stage": stage, "message": str(exc)}},
                 )
             except StaleBuildRun:
                 logger.warning("建库任务 %s 已被重新认领，忽略旧失败", task.job_id)
@@ -561,7 +579,7 @@ class DjangoBuildJobStore:
             ).update(
                 status=db.BuildJobStatus.RUNNING, progress_stage="parsing", error_message="",
                 run_token=token, updated_at=datetime.now(timezone.utc),
-                diagnostics={"history": history, "started_at": datetime.now(timezone.utc).isoformat()})
+                diagnostics={"history": history, "run_id": f"{row.pk}_{token[:12]}", "started_at": datetime.now(timezone.utc).isoformat()})
             if claimed:
                 return BuildJobTask(job_id=row.pk, document_id=row.document_id,
                     class_id=row.classroom_id, course_id=row.course_id,
@@ -670,10 +688,30 @@ class DjangoBuildJobStore:
 
             active_q_count = 0
             needs_review_count = 0
+            job = db.BuildJob.objects.get(pk=job_id)
+            decisions = []
             for q in questions:
                 scoped_kp_id = kp_id_map.get(q.kp_id, q.kp_id)
+                qid = _scoped_id("q", document_id, q.q_id)
+                key = fingerprint(q.stem)
+                status, reason, prior = q.status, "", None
+                if not q.variant_of and status == "active":
+                    prior = db.Question.objects.filter(
+                        scope_id=job.classroom_id, stem_fingerprint=key,
+                        status="active", variant_of__isnull=True,
+                    ).exclude(pk=qid).first()
+                    if prior:
+                        old_answer = prior.options.filter(option_id=prior.answer).values_list("text", flat=True).first()
+                        new_answer = next(opt.text for opt in q.options if opt.id == q.answer)
+                        if (old_answer is None or canonical_text(old_answer) != canonical_text(new_answer)
+                                or canonical_text(prior.evidence.get("quote", "")) != canonical_text(q.evidence.quote)):
+                            status, reason = "needs_review", f"答案或引文冲突，待复核（原题 {prior.pk}）"
+                        else:
+                            status, reason = "rejected", f"同班开放题重复（原题 {prior.pk}）"
+                decisions.append({"candidate_id": q.q_id, "question_id": qid, "fingerprint": key,
+                                  "status": status, "reason": reason, "prior_id": prior.pk if prior else None})
                 q_row, _ = db.Question.objects.update_or_create(
-                    q_id=_scoped_id("q", document_id, q.q_id),
+                    q_id=qid,
                     defaults={
                         "kp_id": scoped_kp_id,
                         "type": q.type,
@@ -683,7 +721,8 @@ class DjangoBuildJobStore:
                         "variant_of_id": _scoped_id("q", document_id, q.variant_of) if q.variant_of else None,
                         "variant_axis": q.variant_axis or "",
                         "difficulty": q.difficulty,
-                        "status": q.status,
+                        "status": status,
+                        "decision_reason": reason,
                     },
                 )
                 db.QuestionOption.objects.filter(question=q_row).delete()
@@ -699,14 +738,17 @@ class DjangoBuildJobStore:
                         for idx, opt in enumerate(q.options)
                     ]
                 )
-                if q.status == "active":
+                if q_row.status == "active":
                     active_q_count += 1
-                elif q.status == "needs_review":
+                elif q_row.status == "needs_review":
                     needs_review_count += 1
 
+            diagnostics = dict(job.diagnostics or {})
+            diagnostics["publication"] = decisions
             db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token).update(
                 status=db.BuildJobStatus.SUCCEEDED, updated_at=datetime.now(timezone.utc),
                 progress_stage="succeeded",
+                diagnostics=diagnostics,
                 kp_count=len(kps),
                 active_question_count=active_q_count,
                 needs_review_count=needs_review_count,

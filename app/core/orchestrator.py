@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.db.models import Q
 from app.db.blocks import block_store
 from app.core.schemas import PolicyConfig
-from app.core.validator import normalize
+from app.core.fingerprints import fingerprint
 
 from django.db import IntegrityError, OperationalError, transaction
 from django.http import Http404
@@ -289,22 +289,26 @@ class DefaultSubmissionOrchestrator:
             db.WrongItem.objects.filter(pk=wrong.pk, generation_token=token).update(
                 generation_token="", generation_until=None)
 
-    def _generate(self, row, wrong_row, intent, revision, review_task_id=None):
+    def _generate(self, row, wrong_row, intent, revision, review_task_id=None, *, online_job=None):
         try:
             llm = self.llm or build_llm_client()
             if self.llm is None and hasattr(llm, "deadline"):
-                llm.deadline = time.monotonic() + 45
+                remaining = (online_job.lease_until - timezone.now()).total_seconds() if online_job else 45
+                llm.deadline = time.monotonic() + min(45, remaining)
         except LLMError:
             llm = MockLLM()
         try:
-            return self._generate_with_client(row, wrong_row, intent, llm, revision, review_task_id)
+            return self._generate_with_client(row, wrong_row, intent, llm, revision, review_task_id, online_job)
         finally:
             if self.llm is None and hasattr(llm, "close"):
                 llm.close()
 
-    def _generate_with_client(self, row, wrong_row, intent, llm, revision, review_task_id=None):
+    def _generate_with_client(self, row, wrong_row, intent, llm, revision, review_task_id=None, online_job=None):
         question = row.question.to_schema()
         def check():
+            if online_job:
+                from app.worker.online import check_lease
+                check_lease(online_job)
             if version(question.evidence.document_id) != revision:
                 raise LLMError("课件已停用或投放状态已变化")
 
@@ -319,6 +323,8 @@ class DefaultSubmissionOrchestrator:
                 question=question, source_blocks=blocks, llm=llm,
                 locator=self.locator)
             with transaction.atomic():
+                if online_job:
+                    check()
                 if version(question.evidence.document_id, lock=True) != revision:
                     return self._response(row)
                 db.Feedback.objects.get_or_create(attempt=row,
@@ -334,26 +340,30 @@ class DefaultSubmissionOrchestrator:
             cycle_no=wrong_row.cycle_no).order_by("-created_at", "-pk").first()
         if source and source.attempt_id == row.pk and _can_schedule(wrong_row, intent):
             existing = open_assignments(wrong_row).first()
-            if existing and (review_task_id is None or attach_assignment(review_task_id, wrong_row, existing)):
-                next_view = StudentQuestionView.from_question(existing.question.to_schema(),
-                    existing.pk)
-            elif not existing:
-                next_view = self._create_variant(wrong_row, row, question, blocks, llm, revision, review_task_id)
+            if existing:
+                with transaction.atomic():
+                    if online_job:
+                        check()
+                    if review_task_id is None or attach_assignment(review_task_id, wrong_row, existing):
+                        next_view = StudentQuestionView.from_question(existing.question.to_schema(), existing.pk)
+            else:
+                next_view = self._create_variant(wrong_row, row, question, blocks, llm, revision,
+                                                 review_task_id, check if online_job else None)
         response = self._response(row)
         response.next_variant = next_view
         return response
 
-    def _create_variant(self, wrong_row, row, question, blocks, llm, revision, review_task_id=None):
+    def _create_variant(self, wrong_row, row, question, blocks, llm, revision, review_task_id=None, lease_check=None):
         kp = row.question.kp.to_schema()
-        seen = list(db.VariantAssignment.objects.filter(wrong=wrong_row,
-            cycle_no=wrong_row.cycle_no, revoked=False).select_related("question").order_by("created_at", "pk"))
-        stems = list(db.Question.objects.filter(kp_id=kp.kp_id,
-            variant_of__isnull=True).values_list("stem", flat=True))
-        stems.extend(db.VariantAssignment.objects.filter(wrong=wrong_row)
-                     .order_by("created_at", "pk").values_list("question__stem", flat=True))
-        axes = [a.question.variant_axis for a in seen]
-        if wrong_row.state in ("STUBBORN", "RESOLVED"):
-            axes = axes[len(axes) // 4 * 4:]
+        history = db.VariantAssignment.objects.filter(wrong__student_id=wrong_row.student_id)
+        stems = list(history.order_by("-created_at", "-pk")
+                     .values_list("question__stem", flat=True)[:20])
+        stems.reverse()
+        cycle = history.filter(wrong=wrong_row, cycle_no=wrong_row.cycle_no, revoked=False)
+        count = cycle.count()
+        take = count % 4 if wrong_row.state in ("STUBBORN", "RESOLVED") else min(count, 4)
+        axes = list(cycle.order_by("-created_at", "-pk")
+                    .values_list("question__variant_axis", flat=True)[:take])
         generated = None
         if version(question.evidence.document_id) != revision:
             return None
@@ -372,10 +382,11 @@ class DefaultSubmissionOrchestrator:
             or generated.kp_id != kp.kp_id or generated.variant_of != question.q_id
             or generated.status != "active" or generated.type != "single_choice"
             or not trusted_source(row.question.kp, generated.evidence)
-            or normalize(generated.stem) in {normalize(stem) for stem in stems}
         ):
             generated = None
         with transaction.atomic():
+            if lease_check:
+                lease_check()
             # 先做条件写，旧请求不能把新的轮次标为 BLOCKED。
             current = db.WrongItem.objects.filter(pk=wrong_row.pk,
                 cycle_no=wrong_row.cycle_no, state=wrong_row.state,
@@ -390,6 +401,13 @@ class DefaultSubmissionOrchestrator:
                 if review_task_id is not None and not attach_assignment(review_task_id, locked, existing):
                     return None
                 return StudentQuestionView.from_question(existing.question.to_schema(), existing.pk)
+            if generated is not None:
+                # Check again under the write lock, including revoked and earlier cycles.
+                key = fingerprint(generated.stem)
+                originals = db.Question.objects.filter(kp_id=kp.kp_id, variant_of__isnull=True)
+                if (originals.filter(stem_fingerprint=key).exists()
+                        or history.filter(question__stem_fingerprint=key).exists()):
+                    generated = None
             if generated is None:
                 if locked.state == "PENDING":
                     item, event = wrong_fsm.mark_blocked(wrong_item=wrong_schema(locked),

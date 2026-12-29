@@ -2,6 +2,7 @@
 
 from io import StringIO
 
+from tests.support import post_and_wait
 import pytest
 from django.core.management import call_command
 from django.test import Client
@@ -58,7 +59,7 @@ def test_student_page_hides_answer_and_cross_student_followup_404(course):
     start = client.get("/student/classes/cls_01/attempts/a2/followup/")
     assert start.status_code == 200
     assert models.Feedback.objects.count() == 0  # GET 不生成讲解或写库
-    generated = client.post("/student/classes/cls_01/attempts/a2/followup/")
+    generated = post_and_wait(client, "/student/classes/cls_01/attempts/a2/followup/")
     assert generated.status_code == 200
     assert models.Feedback.objects.count() == 1
     client.force_login(models.User.objects.get(pk="s02"))
@@ -203,7 +204,7 @@ def test_http_wrong_feedback_variant_and_resolution(course, monkeypatch):
         {"attempt_id": "http-a1", "selected_option": "C", "latency_s": "1"},
         HTTP_HX_REQUEST="true")
     assert grade.status_code == 200 and b"hx-post" in grade.content
-    feedback = client.post("/student/classes/cls_01/attempts/http-a1/followup/",
+    feedback = post_and_wait(client, "/student/classes/cls_01/attempts/http-a1/followup/",
                            HTTP_HX_REQUEST="true")
     assert feedback.status_code == 200
     assert "训练与验证" in feedback.content.decode("utf-8")

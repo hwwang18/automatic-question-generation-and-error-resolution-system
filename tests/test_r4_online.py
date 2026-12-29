@@ -1,0 +1,167 @@
+"""CR-20261229-01 / P1-04. File SQLite, isolated HTTP clients, no real model."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+
+import pytest
+from django.db import connections
+from django.test import Client
+from django.utils import timezone
+
+from app.db import models as db
+from app.services.publication import set_publication
+from app.worker import online
+from tests.test_student_flow import course
+from tests.test_variant_scheduling import flow, candidate, BASE, SCOPE
+
+URL = BASE + "attempts/a0/followup/"
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@pytest.fixture(autouse=True)
+def quick(settings):
+    settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+
+def test_queue_poll_logout_and_independent_builder(flow, client):
+    build = db.BuildJob.objects.create(job_id="paused", document_id="doc_01",
+        course_id="c1", classroom_id="cls_01", status="running", run_token="held")
+    candidate(flow, 1)
+    response = client.post(URL, HTTP_HX_REQUEST="true")
+    assert response.status_code == 202 and "生成中" in response.content.decode()
+    url = response["Location"]
+    assert client.get(url).status_code == 202
+    assert not flow.llm.calls and db.Attempt.objects.get(pk="a0").is_correct is False
+    client.logout()
+    assert online.run_once(flow)
+    assert db.BuildJob.objects.get(pk=build.pk).status == "running"
+    assert db.OnlineJob.objects.get().status == "done"
+    client.force_login(db.User.objects.get(pk="s02"))
+    assert client.get(url).status_code == 404
+    client.force_login(db.User.objects.get(pk="s01"))
+    calls = len(flow.llm.calls)
+    assert "练习即时变式" in client.get(url).content.decode()
+    assert db.Feedback.objects.get().misconception in client.get(BASE + "history/").content.decode()
+    assert client.post(URL).status_code == 200
+    assert len(flow.llm.calls) == calls and db.OnlineJob.objects.count() == 1
+
+
+def test_simultaneous_post_and_claim(flow):
+    clients = [Client(), Client()]
+    for client in clients:
+        client.force_login(db.User.objects.get(pk="s01"))
+    barrier = Barrier(2)
+    def race(fn):
+        def call(index):
+            try:
+                barrier.wait(timeout=10)
+                return fn(index)
+            finally:
+                connections.close_all()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(call, range(2)))
+    replies = race(lambda i: clients[i].post(URL))
+    assert [r.status_code for r in replies] == [202, 202]
+    assert replies[0]["Location"] == replies[1]["Location"]
+    assert db.OnlineJob.objects.count() == 1
+    claimed = [j for j in race(lambda i: online.claim()) if j]
+    assert len(claimed) == 1 and claimed[0].token
+    candidate(flow, 2)
+    online.execute(claimed[0], flow)
+    assert db.VariantAssignment.objects.count() == db.Feedback.objects.count() == 1
+    assert not online.run_once(flow)
+
+
+def test_restart_reclaims_expired_lease_and_fences_late_result(flow, client):
+    client.post(URL)
+    old = online.claim()
+    db.OnlineJob.objects.update(lease_until=timezone.now() - timedelta(seconds=1))
+    current = online.claim()
+    assert old.pk == current.pk and old.token != current.token
+    online.execute(old, flow)
+    assert not flow.llm.calls
+    candidate(flow, 3)
+    online.execute(current, flow)
+    assert db.OnlineJob.objects.get().status == "done"
+    assert db.Feedback.objects.count() == db.VariantAssignment.objects.count() == 1
+
+
+@pytest.mark.parametrize("change", ["reopen", "disable", "removed"])
+def test_late_response_is_discarded(flow, client, change, monkeypatch):
+    candidate(flow, 4)
+    url = client.post(URL)["Location"]
+    original = flow.llm.generate_json
+    def intercept(**kwargs):
+        result = original(**kwargs)
+        if change == "reopen":
+            db.WrongItem.objects.update(cycle_no=2, generation_token="", last_event_at=timezone.now())
+        elif change == "disable":
+            set_publication("cls_01", "doc_01", False)
+        else:
+            db.ClassMembership.objects.filter(student_id="s01", classroom_id="cls_01").delete()
+        return result
+    monkeypatch.setattr(flow.llm, "generate_json", intercept)
+    before = db.WrongEvent.objects.count()
+    assert online.run_once(flow)
+    assert db.OnlineJob.objects.get().status == "cancelled"
+    assert not db.Feedback.objects.exists() and not db.VariantAssignment.objects.exists()
+    assert db.WrongEvent.objects.count() == before
+    if change != "removed":
+        assert "未投放" in client.get(url).content.decode()
+
+
+def test_bounded_retry_and_visible_fallback(flow, client, monkeypatch, settings):
+    settings.ONLINE_MAX_RUNS = 2
+    def unavailable(**kwargs):
+        raise OSError("offline")
+    monkeypatch.setattr(flow.llm, "generate_json", unavailable)
+    url = client.post(URL)["Location"]
+    assert online.run_once(flow) and online.run_once(flow) and not online.run_once(flow)
+    job = db.OnlineJob.objects.get()
+    assert (job.status, job.runs) == ("failed", 2)
+    assert db.WrongItem.objects.count() == db.Attempt.objects.count() == 1
+    assert db.Feedback.objects.get().degraded and not db.VariantAssignment.objects.exists()
+    assert "判分已保存" in client.get(url).content.decode()
+    assert "判分已保存" in client.get(BASE + "history/").content.decode()
+
+
+def test_queue_limit_and_deadline(flow, client, settings):
+    settings.ONLINE_USER_LIMIT = 1
+    client.post(URL)
+    assert client.post(URL, {"intent": "practice"}).status_code == 429
+    db.OnlineJob.objects.update(deadline=timezone.now() - timedelta(seconds=1))
+    assert not online.run_once(flow)
+    assert db.OnlineJob.objects.get().status == "failed"
+    assert db.Feedback.objects.get().degraded and not flow.llm.calls
+
+
+def test_stop_during_variant_does_not_publish(flow, client, monkeypatch):
+    candidate(flow, 5)
+    client.post(URL)
+    original = flow.llm.generate_json
+    def pause(**kwargs):
+        data = original(**kwargs)
+        if kwargs["module"] == "A2":
+            set_publication("cls_01", "doc_01", False)
+            set_publication("cls_01", "doc_01", True)
+        return data
+    monkeypatch.setattr(flow.llm, "generate_json", pause)
+    assert online.run_once(flow)
+    assert db.OnlineJob.objects.get().status == "cancelled"
+    assert not db.Question.objects.filter(variant_of__isnull=False).exists()
+    assert not db.VariantAssignment.objects.exists()
+    assert not db.WrongItem.objects.get().generation_token
+
+
+def test_explicit_recovery_after_revocation(flow, client):
+    candidate(flow, 6)
+    response = client.post(URL, {"intent": "practice"})
+    assert response.status_code == 202 and online.run_once(flow)
+    first = db.VariantAssignment.objects.get()
+    first.revoked = True
+    first.save(update_fields=["revoked"])
+    candidate(flow, 7)
+    retry = client.post(URL, {"intent": "practice"})
+    assert retry.status_code == 202 and online.run_once(flow)
+    assert db.OnlineJob.objects.get().assignment_id != first.pk
+    assert db.VariantAssignment.objects.filter(revoked=False).count() == 1

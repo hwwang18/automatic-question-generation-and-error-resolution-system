@@ -1,5 +1,5 @@
 <aside id="question-rail" class="nav-panel" aria-label="应做题目清单"
-       hx-get="{% url 'student_rail' classroom.class_id %}?current={{ rail.current_q_id|default:'' }}"
+       hx-get="{% url 'student_rail' classroom.class_id %}?current={{ rail.current_q_id|urlencode }}&amp;doc={{ rail.doc_filter|urlencode }}&amp;page={{ rail.page }}"
        hx-trigger="rail-refresh from:body"
        hx-swap="outerHTML">
       <div class="nav-panel__head">
@@ -46,6 +46,13 @@
         </div>
         {% endif %}
 
+        {% if rail.pages > 1 %}
+        <nav aria-label="题单分页">
+          {% if rail.page > 1 %}<a href="?doc={{ rail.doc_filter|urlencode }}&amp;page={{ rail.page|add:'-1' }}">上一页</a>{% endif %}
+          <span>{{ rail.page }} / {{ rail.pages }}</span>
+          {% if rail.page < rail.pages %}<a href="?doc={{ rail.doc_filter|urlencode }}&amp;page={{ rail.page|add:'1' }}">下一页</a>{% endif %}
+        </nav>
+        {% endif %}
         {% if rail.items %}
         <div class="rail-controls">
           <div class="rail-filters" role="group" aria-label="状态筛选">

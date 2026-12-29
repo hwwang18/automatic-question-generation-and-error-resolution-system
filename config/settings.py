@@ -130,6 +130,8 @@ DATABASES = {
         "OPTIONS": {
             # 建库 Worker 并发写时避免立刻抛 "database is locked"
             "timeout": 20,
+            # Serialize short write transactions before reading their preconditions.
+            "transaction_mode": "IMMEDIATE",
         },
         # 测试库使用文件而非内存共享缓存：内存库的 shared-cache 表锁不遵守
         # busy_timeout，会让并发幂等测试偶发 "database table is locked"。
@@ -209,3 +211,11 @@ LOGGING = {
     },
     "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
 }
+
+
+# Isolated worker limits. No live API or production capacity implied.
+ONLINE_CONCURRENCY = max(1, int(os.environ.get("ONLINE_CONCURRENCY", "2")))
+ONLINE_USER_LIMIT = max(1, int(os.environ.get("ONLINE_USER_LIMIT", "3")))
+ONLINE_LEASE_SECONDS = max(1, int(os.environ.get("ONLINE_LEASE_SECONDS", "60")))
+ONLINE_DEADLINE_SECONDS = max(1, int(os.environ.get("ONLINE_DEADLINE_SECONDS", "300")))
+ONLINE_MAX_RUNS = max(1, int(os.environ.get("ONLINE_MAX_RUNS", "2")))

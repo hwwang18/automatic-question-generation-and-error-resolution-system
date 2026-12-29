@@ -75,12 +75,14 @@ class DefaultDocumentParser:
         file_path: str,
         file_type: DocumentType,
         document_id: str,
+        *, cancelled=None,
     ) -> tuple[list[SectionChunk], ParseReport]:
         return parse_document(
             file_path,
             file_type,
             document_id,
             max_chunk_chars=self.max_chunk_chars,
+            cancelled=cancelled,
         )
 
 
@@ -90,12 +92,13 @@ def parse_document(
     document_id: str,
     *,
     max_chunk_chars: int = 1800,
+    cancelled=None,
 ) -> tuple[list[SectionChunk], ParseReport]:
     """统一解析入口：根据 file_type 分发给 PPTX 或 PDF 解析器并构建文档树。"""
     if file_type == "pptx":
         blocks, report = parse_pptx_blocks(file_path, document_id)
     elif file_type == "pdf":
-        blocks, report = parse_pdf_blocks(file_path, document_id)
+        blocks, report = parse_pdf_blocks(file_path, document_id, cancelled=cancelled)
     else:
         raise ValueError(f"不支持的文件类型: {file_type}")
 

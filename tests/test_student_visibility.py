@@ -1,5 +1,6 @@
 """TC-P0-01-01～06，练习视图及本人已答历史的信息边界。"""
 
+from tests.support import post_and_wait
 import pytest
 
 from app.db import models as db
@@ -75,7 +76,7 @@ def test_submission_restores_personal_feedback_only(wb, client, student, setting
     response = client.post(ROOT + "questions/q_wb_2/submit/",
                            {"attempt_id": "visibility", "selected_option": "B"})
     assert response.status_code == 200
-    assert client.post(ROOT + "attempts/visibility/followup/").status_code == 200
+    assert post_and_wait(client, ROOT + "attempts/visibility/followup/").status_code == 200
     feedback = db.Feedback.objects.get(attempt_id="visibility")
     html = student(ROOT + "history/")
     for marker in (wb["kp2"].title, wb["doc2"].original_name, "B · L2正则化的作用-选项B",

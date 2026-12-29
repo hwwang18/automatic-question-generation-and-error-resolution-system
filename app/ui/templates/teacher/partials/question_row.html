@@ -43,6 +43,9 @@
       <div class="xs muted" style="margin-top:5px">定位块：<code>{{ q.evidence.block_id }}</code></div>
     </div>
 
+    {% if q.decision_reason %}
+      <div class="diag-card"><strong>建库判定</strong><br>{{ q.decision_reason }}</div>
+    {% endif %}
     {% if saved_note or q.latest_note %}
       <div class="diag-card" style="margin:0"><strong>最近抽检备注</strong><br>{{ saved_note|default:q.latest_note }}</div>
     {% endif %}

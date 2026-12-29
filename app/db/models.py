@@ -322,6 +322,9 @@ class Question(models.Model):
         max_length=16, choices=QuestionType.choices, default=QuestionType.SINGLE_CHOICE
     )
     stem = models.TextField()
+    stem_fingerprint = models.CharField(max_length=64, db_index=True, editable=False, default="")
+    scope_id = models.CharField(max_length=32, editable=False, default="")
+    decision_reason = models.TextField(blank=True, default="")
     answer = models.CharField(max_length=1)
     evidence = models.JSONField(default=dict)  # Anchor 的 JSON 副本
     variant_of = models.ForeignKey(
@@ -340,8 +343,24 @@ class Question(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def save(self, *args, **kwargs):
+        from app.core.fingerprints import fingerprint
+
+        fields = kwargs.get("update_fields")
+        if fields is None or {"stem", "kp", "kp_id"}.intersection(fields):
+            self.stem_fingerprint = fingerprint(self.stem)
+            self.scope_id = self.kp.classroom_id
+            if fields is not None:
+                kwargs["update_fields"] = set(fields) | {"stem_fingerprint", "scope_id"}
+        return super().save(*args, **kwargs)
+
     class Meta:
         db_table = "app_question"
+        constraints = [models.UniqueConstraint(
+            fields=["scope_id", "stem_fingerprint"],
+            condition=models.Q(status="active", variant_of__isnull=True),
+            name="one_active_stem_per_class",
+        )]
         ordering = ["q_id"]
         indexes = [
             models.Index(fields=["kp", "status"]),
@@ -425,6 +444,10 @@ class Attempt(models.Model):
         indexes = [
             models.Index(fields=["student", "classroom"]),
             models.Index(fields=["question"]),
+            models.Index(fields=["student", "classroom", "question", "-created_at"],
+                         name="attempt_latest_by_q"),
+            models.Index(fields=["student", "classroom", "-created_at"],
+                         name="attempt_history_page"),
         ]
         verbose_name = "作答"
         verbose_name_plural = "作答"
@@ -637,3 +660,30 @@ class ClassReport(models.Model):
         ordering = ["-generated_at"]
         verbose_name = "班级聚合报告"
         verbose_name_plural = "班级聚合报告"
+
+
+class OnlineJob(models.Model):
+    """A durable follow-up request. Only its current lease holder may publish."""
+    job_id = models.CharField(primary_key=True, max_length=64)
+    request_key = models.CharField(max_length=64, unique=True)
+    attempt = models.ForeignKey(Attempt, on_delete=models.CASCADE, related_name="online_jobs")
+    wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="online_jobs")
+    review_task = models.ForeignKey(ReviewTask, null=True, on_delete=models.CASCADE)
+    assignment = models.ForeignKey(VariantAssignment, null=True, on_delete=models.SET_NULL)
+    intent = models.CharField(max_length=16)
+    document_id = models.CharField(max_length=64)
+    publication_version = models.PositiveIntegerField()
+    cycle_no = models.PositiveIntegerField()
+    event_at = models.DateTimeField()
+    status = models.CharField(max_length=16, default="queued")
+    token = models.CharField(max_length=64, blank=True)
+    lease_until = models.DateTimeField(null=True)
+    deadline = models.DateTimeField()
+    runs = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    message = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        db_table = "app_online_job"
+        indexes = [models.Index(fields=["status", "created_at"], name="online_queue_order"),
+                   models.Index(fields=["status", "lease_until"], name="online_expired")]

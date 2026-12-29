@@ -45,6 +45,12 @@ def set_publication(class_id, document_id, enabled):
         return
     if enabled:
         return
+    # Invalidate online leases in the same transaction as the publication revision.
+    jobs = db.OnlineJob.objects.filter(document_id=document_id, attempt__classroom_id=class_id,
+                                       status__in=["queued", "running"])
+    db.WrongItem.objects.filter(classroom_id=class_id, generation_token__in=jobs.exclude(
+        token="").values("token")).update(generation_token="", generation_until=None)
+    jobs.update(status="cancelled", message="课件已停用，旧结果未投放。", token="", lease_until=None)
     db.ReviewTask.objects.filter(plan__classroom_id=class_id,
         document_id=document_id, status="pending").update(status="invalid")
     db.VariantAssignment.objects.filter(

@@ -620,7 +620,12 @@ class DjangoTeacherRepository:
             .prefetch_related("options")
             .order_by("kp_id", "q_id")
         )
-        return [row.to_schema() for row in rows]
+        questions = []
+        for row in rows:
+            question = row.to_schema()
+            object.__setattr__(question, "decision_reason", row.decision_reason)
+            questions.append(question)
+        return questions
 
     def record_question_review(
         self,

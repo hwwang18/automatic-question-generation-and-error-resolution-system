@@ -25,6 +25,7 @@
               hx-disabled-elt="find button[type=submit]">
           {% csrf_token %}
           <input type="hidden" name="publication_version" value="{{ publication_version }}">
+          <input type="hidden" name="doc" value="{{ active_doc_filter }}">
           <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
           {% if question.variant_assignment_id %}
           <input type="hidden" name="variant_assignment_id" value="{{ question.variant_assignment_id }}">
@@ -163,8 +164,11 @@
 
   document.addEventListener('change', (e) => {
     if (e.target && e.target.id === 'rail-doc-filter') {
-      activeDocFilter = e.target.value;
-      applyRailFilters();
+      const params = new URLSearchParams(window.location.search);
+      if (e.target.value) params.set('doc', e.target.value); else params.delete('doc');
+      params.delete('page');
+      const target = "{% url 'student_practice' classroom.class_id %}";
+      window.location.href = target + (params.toString() ? '?' + params.toString() : '');
     }
   });
 
