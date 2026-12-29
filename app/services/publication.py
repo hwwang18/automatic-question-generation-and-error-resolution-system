@@ -1,7 +1,7 @@
 """课件投放开关独立于单题审核。版本隔离停用前的页面和在途请求。"""
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import Exists, F, OuterRef, Q
 from django.http import Http404
 from django.utils import timezone
 
@@ -78,6 +78,29 @@ def set_publication(class_id, document_id, enabled):
     )
 
 
+def invalidate_questions(ids):
+    """Called inside the review transaction, after the status change."""
+    jobs = db.OnlineJob.objects.filter(status__in=("queued", "running"))
+    sources = db.WrongItemSource.objects.filter(wrong_id=OuterRef("wrong_id"),
+                                               cycle_no=OuterRef("cycle_no"))
+    tasks = db.ReviewTask.objects.filter(status="pending").filter(
+        Q(assignment__question_id__in=ids) | Exists(sources.filter(attempt__question_id__in=ids,
+            attempt__question__evidence__document_id=OuterRef("document_id"))))
+    related = jobs.filter(Q(attempt__question_id__in=ids) | Q(review_task__in=tasks))
+    db.WrongItem.objects.filter(generation_token__in=related.exclude(token="").values("token")).update(
+        generation_token="", generation_until=None)
+    related.update(status="cancelled", message="题目已退回，请返回错题本。", token="", lease_until=None)
+    db.VariantAssignment.objects.filter(consumed=False).filter(
+        Q(question_id__in=ids) | Q(question__variant_of_id__in=ids)
+        | Q(pk__in=tasks.values("assignment_id"))).update(revoked=True)
+    tasks.update(status="invalid")
+    current = db.WrongItemSource.objects.filter(wrong_id=OuterRef("pk"), cycle_no=OuterRef("cycle_no"))
+    # Fence synchronous work too. A fresh request may use the historical attempt
+    # to generate a different, independently validated variant.
+    db.WrongItem.objects.filter(Exists(current.filter(attempt__question_id__in=ids))).update(
+        generation_token="", generation_until=None)
+
+
 @transaction.atomic
 def deactivate_document_questions(class_id, document_id, *, reviewer_id):
     """停用课件并批量退回其下已开放题目，返回 (课件名, 被退回题目 ID 列表)。"""
@@ -101,9 +124,7 @@ def deactivate_document_questions(class_id, document_id, *, reviewer_id):
             status=db.QuestionStatus.REJECTED,
             updated_at=timezone.now(),
         )
-        db.VariantAssignment.objects.filter(
-            question_id__in=target_ids, consumed=False
-        ).update(revoked=True)
+        invalidate_questions(target_ids)
         db.QuestionReview.objects.bulk_create(
             [
                 db.QuestionReview(

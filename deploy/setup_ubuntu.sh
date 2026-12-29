@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Ubuntu 24.04 LTS（x86_64）初始化与部署前检查脚本（成员甲维护）
 set -euo pipefail
+umask 0027
 
 APP_ROOT="/srv/courseware"
 REPO_DIR="${APP_ROOT}/repo"
@@ -15,7 +16,7 @@ python3 --version
 echo "=== 3. 创建数据与私有课件目录 ==="
 sudo mkdir -p "${APP_ROOT}/data/uploads" "${APP_ROOT}/data/traces" "${APP_ROOT}/backups" "${APP_ROOT}/logs" "${APP_ROOT}/staticfiles"
 sudo chown -R www-data:www-data "${APP_ROOT}/data" "${APP_ROOT}/backups" "${APP_ROOT}/logs" "${APP_ROOT}/staticfiles"
-sudo chmod 750 "${APP_ROOT}/data/uploads" "${APP_ROOT}/backups"
+sudo chmod 750 "${APP_ROOT}/data" "${APP_ROOT}/data/traces" "${APP_ROOT}/logs" "${APP_ROOT}/data/uploads" "${APP_ROOT}/backups"
 
 echo "=== 4. 初始化虚拟环境并安装依赖 ==="
 if [ ! -d "${VENV_DIR}" ]; then
@@ -38,5 +39,5 @@ sudo systemctl daemon-reload
 
 echo "初始化完成。下一步："
 echo "  1) cp ${REPO_DIR}/deploy/.env.example ${APP_ROOT}/.env 并填入真实密钥"
-echo "  2) 执行 Django 迁移与演示账号预置脚本"
+echo "  2) 按 README 检查生产配置、迁移、创建管理员并运行 check_admin_access"
 echo "  3) sudo systemctl enable --now gunicorn courseware-worker courseware-online caddy"

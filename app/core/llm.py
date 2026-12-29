@@ -413,9 +413,9 @@ def build_llm_client(
     if mode == "mock":
         logger.info("LLM 运行在 Mock 模式（LLM_MODE=mock）")
         return MockLLM(trace=trace)
-    if not api_key:
+    if not api_key.strip() or api_key.strip() == "sk-replace-me":
         if mode == "api":
-            raise LLMError("LLM_MODE=api 但缺少 DEEPSEEK_API_KEY")
+            raise PermanentLLMError("LLM_MODE=api 但缺少 DEEPSEEK_API_KEY")
         logger.warning("未配置 DEEPSEEK_API_KEY，自动降级为 MockLLM（仅供联调）")
         return MockLLM(trace=trace)
 

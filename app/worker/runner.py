@@ -855,6 +855,13 @@ class DjangoBuildJobStore:
 
             diagnostics = dict(job.diagnostics or {})
             diagnostics["publication"] = decisions
+            authoring = diagnostics.get("a2_decisions", [])
+            diagnostics["fr13"] = {
+                "duplicates": sum(d["status"] == "rejected" and bool(d["prior_id"]) for d in decisions)
+                              + sum(d.get("stage") == "batch_dedup" for d in authoring),
+                "conflicts": sum(d["status"] == "needs_review" and bool(d["prior_id"]) for d in decisions),
+                "skipped": sum(d.get("status") == "skipped" for d in authoring),
+            }
             db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token).update(
                 status=db.BuildJobStatus.SUCCEEDED, updated_at=datetime.now(timezone.utc),
                 progress_stage="succeeded",
@@ -867,6 +874,7 @@ class DjangoBuildJobStore:
             if execution is not None:
                 execution_diagnostics = dict(execution.diagnostics or {})
                 execution_diagnostics["publication"] = decisions
+                execution_diagnostics["fr13"] = diagnostics["fr13"]
                 now = datetime.now(timezone.utc)
                 db.BuildExecution.objects.filter(pk=execution.pk).update(
                     diagnostics=execution_diagnostics,

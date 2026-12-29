@@ -17,14 +17,14 @@ from django.http import Http404
 from app.core.anchors import DefaultAnchorLocator
 from app.core.fsm import InvalidTransition, wrong_fsm
 from app.core.ids import new_id
-from app.core.llm import GuardedClient, LLMError, MockLLM, build_llm_client
+from app.core.llm import GuardedClient, LLMError, build_llm_client
 from app.core.schemas import (
     Attempt, Feedback, GradeResult, StudentQuestionView, SubmissionResponse,
     VariantAssignment, WrongEvent, WrongItem, WrongItemSource,
 )
 from app.db import models as db
 from app.services.publication import version
-from app.services.review_plan import attach_assignment, task_status
+from app.services.review_plan import HISTORICAL_STATUSES, attach_assignment, can_start, latest_source, task_status
 from app.modules.author import DefaultQuestionAuthor
 from app.modules.grader import grader_service
 from app.modules.resolver import variant_scheduler
@@ -268,11 +268,13 @@ class DefaultSubmissionOrchestrator:
         if row is None:
             raise Http404("作答不存在或无权访问")
         revision = version(row.question.evidence.get("document_id"))
-        if row.is_correct or revision is None:
+        if row.is_correct or row.question.status not in HISTORICAL_STATUSES or revision is None:
             return self._response(row)
         wrong = db.WrongItem.objects.filter(student_id=student_id,
             classroom_id=class_id, kp_id=row.question.kp_id).first()
         if not wrong:
+            return self._response(row)
+        if review_task_id and not can_start(review_task_id, wrong, row.question.evidence.get("document_id")):
             return self._response(row)
         now = timezone.now()
         token = new_id()
@@ -290,13 +292,10 @@ class DefaultSubmissionOrchestrator:
                 generation_token="", generation_until=None)
 
     def _generate(self, row, wrong_row, intent, revision, review_task_id=None, *, online_job=None):
-        try:
-            llm = self.llm or build_llm_client()
-            if self.llm is None and hasattr(llm, "deadline"):
-                remaining = (online_job.lease_until - timezone.now()).total_seconds() if online_job else 45
-                llm.deadline = time.monotonic() + min(45, remaining)
-        except LLMError:
-            llm = MockLLM()
+        llm = self.llm or build_llm_client()
+        if self.llm is None and hasattr(llm, "deadline"):
+            remaining = (online_job.lease_until - timezone.now()).total_seconds() if online_job else 45
+            llm.deadline = time.monotonic() + min(45, remaining)
         try:
             return self._generate_with_client(row, wrong_row, intent, llm, revision, review_task_id, online_job)
         finally:
@@ -325,7 +324,9 @@ class DefaultSubmissionOrchestrator:
             with transaction.atomic():
                 if online_job:
                     check()
-                if version(question.evidence.document_id, lock=True) != revision:
+                if (version(question.evidence.document_id, lock=True) != revision
+                        or not db.WrongItem.objects.filter(pk=wrong_row.pk,
+                            generation_token=wrong_row.generation_token).exists()):
                     return self._response(row)
                 db.Feedback.objects.get_or_create(attempt=row,
                     defaults=dict(feedback_id=feedback.feedback_id,
@@ -336,14 +337,15 @@ class DefaultSubmissionOrchestrator:
         if version(question.evidence.document_id) != revision:
             return self._response(row)
         next_view = None
-        source = db.WrongItemSource.objects.filter(wrong=wrong_row,
-            cycle_no=wrong_row.cycle_no).order_by("-created_at", "-pk").first()
+        source = latest_source(wrong_row)
         if source and source.attempt_id == row.pk and _can_schedule(wrong_row, intent):
             existing = open_assignments(wrong_row).first()
             if existing:
                 with transaction.atomic():
                     if online_job:
                         check()
+                    if not open_assignments(wrong_row).filter(pk=existing.pk).exists():
+                        return self._response(row)
                     if review_task_id is None or attach_assignment(review_task_id, wrong_row, existing):
                         next_view = StudentQuestionView.from_question(existing.question.to_schema(), existing.pk)
             else:
@@ -396,6 +398,8 @@ class DefaultSubmissionOrchestrator:
             if version(question.evidence.document_id, lock=True) != revision:
                 return None
             locked = db.WrongItem.objects.get(pk=wrong_row.pk)
+            if review_task_id and not can_start(review_task_id, locked, question.evidence.document_id):
+                return None
             existing = open_assignments(locked).first()
             if existing:
                 if review_task_id is not None and not attach_assignment(review_task_id, locked, existing):

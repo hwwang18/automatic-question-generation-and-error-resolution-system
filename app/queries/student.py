@@ -13,7 +13,7 @@ from django.utils import timezone
 from app.core.orchestrator import CONTINUE_INTENT, open_assignments, session_count
 from app.db import models as db
 from app.services.publication import disabled_ids, published_questions
-from app.services.review_plan import active_plan, source_attempt, task_status
+from app.services.review_plan import active_plan, first_ready, latest_source, source_attempt, task_status
 
 WRONG_STATE_LABELS = {
     "PENDING": "待练变式",
@@ -406,6 +406,7 @@ def build_wrong_book_data(student_id: str, class_id: str, filter_state: str = "a
             continue
         doc_id = resolve_doc_id(item.kp)
         item.disabled = doc_id in disabled
+        item.source_unavailable = not item.disabled and latest_source(item) is None
         item.doc_name = doc_names.get(doc_id, "")
         item.state_label = WRONG_STATE_LABELS.get(item.state, item.state)
         rows.append(item)
@@ -419,8 +420,7 @@ def get_student_wrong_item(student_id: str, class_id: str, wrong_id: str):
 
 
 def latest_wrong_source(item):
-    return db.WrongItemSource.objects.filter(wrong=item,
-        cycle_no=item.cycle_no).order_by("-created_at", "-pk").first()
+    return latest_source(item)
 
 
 def build_review_data(student_id: str, class_id: str) -> dict:
@@ -434,7 +434,8 @@ def build_review_data(student_id: str, class_id: str) -> dict:
     now = timezone.now()
     for task in tasks:
         task.display_status = task_status(task, task.wrong)
-        task.ready = task.display_status == "pending" and task.available_at <= now
+        task.ready = task.display_status == "pending" and first_ready(task, task.wrong) == task
+        task.waiting = not task.ready and task.display_status == "pending" and task.available_at <= now
     return {
         "report": report, "plan": plan, "tasks": tasks,
         "remaining": sum(task.display_status == "pending" for task in tasks),
@@ -448,8 +449,14 @@ def resolve_review_task_action(student_id: str, class_id: str, task_id: int) -> 
     ).first()
     if task is None:
         return {"action": "missing"}
-    if task_status(task, task.wrong) != "pending" or task.available_at > timezone.now():
+    ready = first_ready(task, task.wrong)
+    if ready is None:
         return {"action": "conflict", "message": "此复习任务已失效或尚未开放"}
+    if ready != task:
+        if ready.round_no == task.round_no:
+            return {"action": "conflict", "message": "请先完成该错题的上一任务"}
+        # 到期回访沿用未完成的前轮入口，只启动最早任务。
+        task = ready
     if task.assignment and open_assignments(task.wrong).filter(pk=task.assignment_id).exists():
         return {"action": "assignment", "question_id": task.assignment.question_id}
     source = source_attempt(task.wrong)

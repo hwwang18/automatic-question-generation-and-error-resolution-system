@@ -1,7 +1,7 @@
 """R6 管理后台入口：账号授权与只读审计。"""
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from django.contrib.auth.forms import UserCreationForm as BaseUserCreationForm
+from django.contrib.auth.forms import AdminPasswordChangeForm, UserCreationForm as BaseUserCreationForm
 
 from app.db.models import ClassInvitation, ManagementAudit, User
 
@@ -12,8 +12,16 @@ class AccountCreationForm(BaseUserCreationForm):
         fields = ("username", "display_name", "role")
 
 
+class ResetPasswordForm(AdminPasswordChangeForm):
+    def save(self, commit=True):
+        if self.user.is_student and not self.user.is_staff:
+            self.user.must_change_password = True
+        return super().save(commit=commit)
+
+
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
+    change_password_form = ResetPasswordForm
     add_form = AccountCreationForm
     fieldsets = (
         (None, {"fields": ("username", "password")}),

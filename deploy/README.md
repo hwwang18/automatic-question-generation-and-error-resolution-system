@@ -3,17 +3,26 @@
 服务目录为 `/srv/courseware/repo`，虚拟环境为 `/srv/courseware/venv`。Gunicorn 仅监听 `127.0.0.1:8000`，Caddy 是唯一可信代理；不要让其他机器或不可信的本地用户直接访问该端口。Django 在生产环境信任该代理设置的 `X-Forwarded-Proto`，Caddy 会覆盖客户端的该头。私有课件与日志放在 `/srv/courseware/data`，不可由 Caddy 静态暴露。只启动一个 courseware-worker 实例。
 
 1. 安装 Python 3.12、Caddy 后，检出仓库并运行 `bash /srv/courseware/repo/deploy/setup_ubuntu.sh`。确保运行脚本的用户有权限创建虚拟环境和安装依赖，服务用户可读取仓库和虚拟环境。
-2. 复制 `deploy/.env.example` 到 `/srv/courseware/.env`，填写随机密钥、实际主机名或 IP、对应的 HTTPS CSRF 来源、临时演示密码和模型配置。例如用 `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'` 生成密钥。设置 `sudo chown root:www-data /srv/courseware/.env && sudo chmod 640 /srv/courseware/.env`。勿提交或公开该文件。`DJANGO_DB_PATH`、`DJANGO_STATIC_ROOT` 保持为绝对路径。
-3. 以下每条命令均使用服务相同的工作目录、用户和 systemd EnvironmentFile；不依赖当前 shell 的变量。`seed_demo` 会打印新账号的临时口令，保护终端和日志；默认不会重置已有账号密码。
+2. 复制 `deploy/.env.example` 到 `/srv/courseware/.env`，填写随机密钥、实际主机名或 IP、对应的 HTTPS CSRF 来源、模型配置。删除 DEMO_PASSWORD，明确 DJANGO_DEBUG=false，DJANGO_SECRET_KEY 至少 50 个随机字符。LLM_MODE=api 时必须替换密钥占位值。例如用 `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'` 生成密钥。设置 `sudo chown root:www-data /srv/courseware/.env && sudo chmod 640 /srv/courseware/.env`。勿提交或公开该文件。`DJANGO_DB_PATH`、`DJANGO_STATIC_ROOT` 保持为绝对路径。
+3. 以下每条命令均使用服务相同的工作目录、用户和 systemd EnvironmentFile；不依赖当前 shell 的变量。生产禁止 seed_demo。先检查配置，空库迁移后交互创建管理员，禁止跳过密码校验。已有管理员时省略创建。任何检查失败均停止发布。
 
    ```bash
    cd /srv/courseware/repo
-   sudo systemd-run --quiet --wait --pipe --collect -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py migrate --noinput
-   sudo systemd-run --quiet --wait --pipe --collect -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py seed_demo
-   sudo systemd-run --quiet --wait --pipe --collect -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py collectstatic --noinput
+   manage() {
+     sudo systemd-run --quiet --wait --pty --collect -p User=www-data -p Group=www-data -p UMask=0027 -p WorkingDirectory=/srv/courseware/repo -p EnvironmentFile=/srv/courseware/.env /srv/courseware/venv/bin/python manage.py "$@"
+   }
+   manage shell -c 'import os, sys; os.getenv("DJANGO_DEBUG") == "false" or sys.exit("必须配置 DJANGO_DEBUG=false")'
+   manage shell -c 'import sys; from django.conf import settings as s; s.LLM_MODE in ("api", "mock") or sys.exit("请指定模型模式")'
+   manage shell -c 'import sys; from django.conf import settings as s; s.LLM_MODE == "api" and s.DEEPSEEK_API_KEY.strip() in ("","sk-replace-me") and sys.exit("请配置模型密钥")'
+   manage check
+   manage migrate --noinput
+   manage migrate --check
+   manage createsuperuser
+   manage check_admin_access
+   manage collectstatic --noinput
    ```
 
-   使用同样的 `systemd-run` 前缀运行 `manage.py changepassword t01` 等，为每个启用的演示账号分别设置不同的强密码；禁用不需要的账号。预置命令不会覆盖已有密码，切勿使用 `--reset-passwords` 批量重置为同一口令。确保密码不留在命令行参数中。
+   db.0010 增加首次改密标记，存量默认关闭。从 0009 升级时先执行 manage check_admin_access 并备份，迁移后用新版复查。确认 data、uploads、traces、logs 为 0750，三服务 UMask=0027。
 4. 将 `deploy/Caddyfile` 复制到 `/etc/caddy/Caddyfile`，把 `{$SITE_ADDRESS}` 改为与 `DJANGO_ALLOWED_HOSTS` 和 `DJANGO_CSRF_TRUSTED_ORIGINS` 相符的实际域名或 IP。默认 `tls internal` 需要在访问设备上安全安装并信任 Caddy 内部 CA；如用公网证书，按实际域名和 Caddy 文档配置。验证并启动：
 
    ```bash
@@ -151,7 +160,7 @@ sudo tar -C /srv/courseware -czf /srv/courseware/backups/data-$stamp.tar.gz \
 ### 目标机仍需执行
 
 - 用实际 Caddy 配置验证 HTTPS 证书、`/static/*` 收集结果、上传原件不可经静态路径访问，并以 `https` 来源验证 Secure Cookie 与 CSRF。
-- 在 systemd 服务用户下执行迁移、预置、静态收集和 `check_admin_access`，验证 Gunicorn、建库 Worker 与在线 Worker 的启动/重启及日志。
+- 在 systemd 服务用户下执行迁移、管理员初始化、静态收集和 `check_admin_access`，验证 Gunicorn、建库 Worker 与在线 Worker 的启动/重启及日志。
 - 在真实浏览器从第二台设备完成登录、上传、教师轮询、学生无脚本表单与跨班/本人数据隔离。
 - 按[测试报告 §15](../docs/测试报告.md#15-r4-验证记录)记录服务器 P1-04 的 TC-P1-04-02 与 D5 数据；D5 未确认前不得标为通过或把本地 30 人试测当作生产容量。
 - 在获得明确授权后，用真实模型完成双格式样本与约 10 题人工语义抽检；保留 Token、重试、失败和估算成本，并在测试报告 §19 补充人工签认。

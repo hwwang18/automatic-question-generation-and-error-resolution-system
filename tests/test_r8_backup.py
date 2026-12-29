@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -44,7 +45,28 @@ def test_backup_creates_verified_private_copy(tmp_path):
     assert payload["foreign_key_check"] == []
     assert payload["sha256"] == __import__("hashlib").sha256(destination.read_bytes()).hexdigest()
     assert destination.is_file()
-    assert destination.stat().st_mode & 0o777 == 0o600
+    if sys.platform == "win32":
+        # Windows stat mirrors the read-only attribute into all three mode
+        # fields. Check the actual DACL for access by other accounts instead.
+        script = """
+        $ErrorActionPreference = 'Stop'
+        $acl = [System.IO.File]::GetAccessControl($env:BACKUP_TEST_COPY)
+        $sid = [System.Security.Principal.SecurityIdentifier]
+        $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if ($acl.GetOwner($sid).Value -ne $owner) { throw 'unexpected owner' }
+        $rules = $acl.GetAccessRules($true, $true, $sid)
+        foreach ($rule in $rules) {
+            $id = $rule.IdentityReference.Value
+            # Owner, OWNER RIGHTS, SYSTEM and administrators only.
+            if ($rule.AccessControlType -eq 'Allow' -and
+                $id -notin @($owner, 'S-1-3-4', 'S-1-5-18', 'S-1-5-32-544')) { throw "unexpected grant $id" }
+        }
+        """
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                       env={**os.environ, "BACKUP_TEST_COPY": str(destination)}, check=True)
+        assert os.access(destination, os.R_OK | os.W_OK)
+    else:
+        assert destination.stat().st_mode & 0o777 == 0o600
     connection = sqlite3.connect(str(destination))
     assert connection.execute("SELECT COUNT(*) FROM child").fetchone() == (1,)
     assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)

@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
 
+from app.core.budget import PromptBudgetExceeded, fits_request
 from app.core.ids import new_id
 from app.core.llm import LLMError
 from app.core.schemas import (
@@ -54,9 +55,9 @@ _A2_VARIANT_SYSTEM_PROMPT = (
 )
 
 
-def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None) -> str:
+def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None, limit_chars=MAX_SOURCE_CHARS) -> str:
     lines: list[str] = []
-    remaining = MAX_SOURCE_CHARS
+    remaining = limit_chars
     for block in blocks:
         header = f"[第{block.page}页/{block.block_id}] "
         if remaining <= len(header):
@@ -110,7 +111,31 @@ class DefaultQuestionAuthor:
         decisions: Optional[list[dict]] = None,
     ) -> list[Question]:
         blocks = _relevant_blocks(kp, source_blocks)
+
+        def skip(reason):
+            if decisions is not None:
+                decisions.append({"kp_id": kp.kp_id, "stage": "authoring",
+                                  "status": "skipped", "reason": reason})
+
         if not blocks or not _source_text(blocks, kp) or n <= 0:
+            skip("no_source")
+            return []
+
+        # Keep the original blocks for quote offsets. Only shrink the prompt window.
+        low, high = 1, MAX_SOURCE_CHARS
+        prompt = None
+        while low <= high:
+            limit = high if high == MAX_SOURCE_CHARS else (low + high) // 2
+            source = _source_text(blocks, kp, limit)
+            candidate = self._build_generation_prompt(kp, blocks, n, source=source)
+            if fits_request(llm, _A2_SYSTEM_PROMPT, candidate, 0.8):
+                if source:
+                    prompt = candidate
+                low = limit + 1
+            else:
+                high = limit - 1
+        if prompt is None:
+            skip("prompt_budget_exceeded")
             return []
 
         run_id = run_id or self.trace.new_run_id("A2")
@@ -124,10 +149,13 @@ class DefaultQuestionAuthor:
                     module="A2",
                     prompt_version=A2_PROMPT_VERSION,
                     system_prompt=_A2_SYSTEM_PROMPT,
-                    user_prompt=self._build_generation_prompt(kp, blocks, n),
+                    user_prompt=prompt,
                     temperature=0.8,
                     run_id=run_id,
                 )
+            except PromptBudgetExceeded:
+                skip("prompt_budget_exceeded")
+                return accepted
             except LLMError as exc:
                 self._trace_validation(
                     run_id,
@@ -199,6 +227,8 @@ class DefaultQuestionAuthor:
                 if question.stem in {item.stem for item in questions}:
                     continue
                 questions.append(question.model_copy(update={"status": "needs_review"}))
+        if not questions:
+            skip("no_valid_candidate")
         return questions
 
     def generate_variant(
@@ -218,7 +248,6 @@ class DefaultQuestionAuthor:
             return None
 
         run_id = run_id or self.trace.new_run_id("A2V")
-        from app.core.budget import fits_request
 
         seen = [stem for stem in seen_stems[-20:] if stem]
         while True:
@@ -295,13 +324,13 @@ class DefaultQuestionAuthor:
     # Prompt 构造
     # ------------------------------------------------------------------
     def _build_generation_prompt(
-        self, kp: KnowledgePoint, blocks: list[ParsedBlock], n: int
+        self, kp: KnowledgePoint, blocks: list[ParsedBlock], n: int, *, source=None
     ) -> str:
         return (
             f"目标知识点：{kp.title}\n"
             f"难度：{kp.difficulty}\n\n"
             "只能使用下面的原文，不得引入外部知识：\n"
-            f'"""\n{_source_text(blocks, kp)}\n"""\n\n'
+            f'"""\n{source if source is not None else _source_text(blocks, kp)}\n"""\n\n'
             f"生成 {n} 道四选一单选题，要求：\n"
             "1. 4 个互不重复的选项，1 个正确、3 个干扰；每个干扰项写 why_wrong（学生为什么会这样想）。\n"
             "2. 必须给出 evidence_quote，逐字出现在上面原文中；只输出 quote，不要输出 start/end。\n"

@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 from django.conf import settings
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.models import AbstractUser, UserManager
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.db import models
 
 from app.core import schemas
@@ -33,6 +35,14 @@ class Role(models.TextChoices):
     STUDENT = "student", "学生"
 
 
+class AccountManager(UserManager):
+    def _create_user_object(self, username, email, password, **extra_fields):
+        # Django allows createsuperuser to bypass the interactive validator.
+        if not settings.DEBUG:
+            validate_password(password or "")
+        return super()._create_user_object(username, email, password, **extra_fields)
+
+
 class User(AbstractUser):
     """统一账号表：教师和学生用 ``role`` 区分（《项目概述》§4.5）。
 
@@ -41,6 +51,19 @@ class User(AbstractUser):
     """
 
     id = models.CharField(primary_key=True, max_length=32, default=_uid, editable=False)
+    objects = AccountManager()
+    must_change_password = models.BooleanField(default=False)
+
+    def check_password(self, raw_password):
+        if not super().check_password(raw_password):
+            return False
+        if not settings.DEBUG:
+            try:
+                validate_password(raw_password, self)
+            except ValidationError:
+                return False
+        return True
+
     display_name = models.CharField("显示姓名", max_length=64, blank=True)
     role = models.CharField("角色", max_length=16, choices=Role.choices, default=Role.STUDENT)
 

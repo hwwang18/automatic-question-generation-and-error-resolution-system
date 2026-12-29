@@ -43,6 +43,7 @@ class StudentForm(AccountForm):
 
     def __init__(self, *args, teacher, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["password1"].help_text = "至少 8 位，每人单独设置并私下发放，首次登录须更换。"
         self.fields["classroom"].queryset = teacher.teaching_classes.order_by("name")
         self.order_fields(["classroom", "username", "display_name"])
 

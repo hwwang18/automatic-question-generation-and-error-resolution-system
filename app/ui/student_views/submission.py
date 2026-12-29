@@ -13,6 +13,7 @@ from app.core.fsm import InvalidTransition
 from app.core.schemas import StudentQuestionView
 from app.queries import student as student_queries
 from app.services.publication import version
+from app.services.review_plan import HISTORICAL_STATUSES
 
 
 def _submission_orchestrator():
@@ -61,6 +62,8 @@ def followup(request, class_id, attempt_id):
     attempt = student_queries.get_student_attempt(account.user_id, class_id, attempt_id)
     if attempt is None:
         raise Http404("作答不存在或无权访问")
+    if attempt.question.status not in HISTORICAL_STATUSES:
+        return HttpResponse("题目已退回，历史作答仍可查看。", status=409)
     if version(attempt.question.evidence.get("document_id")) is None:
         return HttpResponse("课件已停用，历史作答仍可查看。")
     if request.method == "GET":
@@ -80,6 +83,8 @@ def _queue_followup(request, attempt, intent, task=None):
     except QueueFull:
         return HttpResponse("待处理讲解已达上限，判分已保存，请稍后重试。", status=429)
     if job is None:
+        if task is not None:
+            return HttpResponse("任务已变化，请返回复习计划。", status=409)
         return HttpResponse("当前无需生成讲解，作答记录已保存。")
     return _job_response(request, job)
 

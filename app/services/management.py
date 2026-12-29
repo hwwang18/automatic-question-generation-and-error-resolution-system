@@ -25,6 +25,7 @@ def record_management_audit(
 def _prepare_new_account(form, role):
     account = form.save(commit=False)
     account.role = role
+    account.must_change_password = role == db.Role.STUDENT
     account.is_staff = False
     account.is_superuser = False
     account.is_active = True

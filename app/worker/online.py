@@ -15,7 +15,7 @@ from app.core.ids import new_id
 from app.core.orchestrator import DefaultSubmissionOrchestrator
 from app.db import models as db
 from app.services.publication import version
-from app.services.review_plan import task_status
+from app.services.review_plan import HISTORICAL_STATUSES, can_start
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running")
@@ -52,13 +52,11 @@ def _current(job, *, check_event=True):
             or version(job.document_id) != job.publication_version
             or not db.ClassMembership.objects.filter(student_id=wrong.student_id,
                                                      classroom_id=wrong.classroom_id).exists()
-            or not db.Attempt.objects.filter(pk=job.attempt_id, question__status="active",
+            or not db.Attempt.objects.filter(pk=job.attempt_id, question__status__in=HISTORICAL_STATUSES,
                 student_id=wrong.student_id, classroom_id=wrong.classroom_id).exists()):
         return False
-    if job.review_task_id:
-        task = db.ReviewTask.objects.select_related("plan").filter(pk=job.review_task_id).first()
-        if not task or task_status(task, wrong) != "pending" or task.available_at > timezone.now():
-            return False
+    if job.review_task_id and not can_start(job.review_task_id, wrong, job.document_id):
+        return False
     return True
 
 
@@ -82,7 +80,8 @@ def _expire(job, now):
 @transaction.atomic
 def enqueue(attempt, intent="auto", review_task=None):
     """The caller has authenticated the attempt. Re-read its scope before admission."""
-    if attempt.is_correct:
+    attempt = db.Attempt.objects.select_related("question").get(pk=attempt.pk)
+    if attempt.is_correct or attempt.question.status not in HISTORICAL_STATUSES:
         return None
     wrong = db.WrongItem.objects.filter(student_id=attempt.student_id,
         classroom_id=attempt.classroom_id, kp_id=attempt.question.kp_id).first()
@@ -93,6 +92,8 @@ def enqueue(attempt, intent="auto", review_task=None):
     if intent not in {"retest", "practice", "revisit", "recover"}:
         intent = "auto"
     task_id = review_task.pk if review_task else None
+    if task_id and not can_start(task_id, wrong, doc):
+        return None
     key = hashlib.sha256(json.dumps([attempt.pk, wrong.cycle_no, revision, intent, task_id]).encode()).hexdigest()
     now = timezone.now()
     existing = db.OnlineJob.objects.filter(request_key=key).first()
@@ -102,7 +103,7 @@ def enqueue(attempt, intent="auto", review_task=None):
             existing.refresh_from_db()
         retryable = existing.status in {"failed", "degraded", "cancelled"} or (
             existing.status == "done" and (not existing.assignment_id or existing.assignment.revoked))
-        if not retryable or intent == "auto":
+        if not retryable or (intent == "auto" and existing.status != "cancelled"):
             return existing
     active = db.OnlineJob.objects.filter(attempt__student_id=attempt.student_id,
                                         status__in=ACTIVE, deadline__gt=now)

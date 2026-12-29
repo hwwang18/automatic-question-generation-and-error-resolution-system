@@ -168,6 +168,7 @@
           <div class="user-meta__name">{{ user.display_name|default:user.username }}</div>
           <div class="user-meta__role">{% if user.role == 'teacher' %}教师账号{% elif user.role == 'student' %}学生账号{% else %}系统用户{% endif %}</div>
         </div>
+        {% if user.is_student %}<a href="{% url 'password_change' %}">修改密码</a>{% endif %}
         <form method="post" action="/logout/" class="inline-form">
           {% csrf_token %}
           <button class="logout-btn" type="submit" title="退出登录" aria-label="退出登录">

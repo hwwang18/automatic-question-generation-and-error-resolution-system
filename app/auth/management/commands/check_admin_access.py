@@ -11,7 +11,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         admins = [
             user.username
-            for user in User.objects.filter(is_active=True).order_by("username")
+            for user in User.objects.defer("must_change_password").filter(is_active=True).order_by("username")
             if can_manage_teachers(user)
         ]
         if not admins:

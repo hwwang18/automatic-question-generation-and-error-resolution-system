@@ -47,7 +47,7 @@ def continue_wrong(request, class_id, wrong_id):
         return redirect("student_question", class_id=class_id, q_id=available.question_id)
     source = student_queries.latest_wrong_source(item)
     if source is None:
-        raise Http404("暂无可继续的作答")
+        return HttpResponse("来源题已退回或不可用，历史作答仍可查看。", status=409)
     response = redirect("student_followup", class_id=class_id,
                         attempt_id=source.attempt_id)
     if item.state == "RESOLVED":

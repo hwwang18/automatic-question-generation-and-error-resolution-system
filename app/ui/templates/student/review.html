@@ -67,6 +67,7 @@
               <form method="post" action="{% url 'student_start_review_task' classroom.class_id task.pk %}">
                 {% csrf_token %}<button type="submit">开始或继续</button>
               </form>
+            {% elif task.waiting %}<span>请先完成该错题的上一任务</span>
             {% elif task.display_status == "completed" %}<span>已完成</span>
             {% elif task.display_status == "skipped" %}<span>已跳过</span>
             {% elif task.display_status == "invalid" %}<span>已失效</span>

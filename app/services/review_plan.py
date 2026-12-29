@@ -18,9 +18,21 @@ def active_plan(student_id, class_id):
         executable=True, superseded=False).order_by("-created_at", "-pk").first()
 
 
+HISTORICAL_STATUSES = ("active", "rejected")
+
+
+def latest_source(wrong):
+    from app.services.publication import disabled_ids
+    # Historical evidence is not permission to serve the original question.
+    return wrong.sources.filter(
+        cycle_no=wrong.cycle_no, attempt__question__status__in=HISTORICAL_STATUSES
+    ).exclude(
+        attempt__question__evidence__document_id__in=disabled_ids(wrong.classroom_id)
+    ).select_related("attempt__question").order_by("-created_at", "-pk").first()
+
+
 def source_attempt(wrong):
-    source = wrong.sources.filter(cycle_no=wrong.cycle_no).select_related(
-        "attempt__question").order_by("-created_at", "-pk").first()
+    source = latest_source(wrong)
     return source.attempt if source else None
 
 
@@ -95,10 +107,28 @@ def task_status(task, wrong):
     return "pending"
 
 
+def first_ready(task, wrong):
+    if task.wrong_id != wrong.pk or task_status(task, wrong) != "pending":
+        return None
+    now = timezone.now()
+    if task.available_at > now:
+        return None
+    earlier = task.plan.tasks.filter(wrong=wrong, cycle_no=wrong.cycle_no, status="pending",
+                                     available_at__lte=now, position__lt=task.position)
+    for candidate in earlier.order_by("position"):
+        if task_status(candidate, wrong) == "pending":
+            return candidate
+    return task
+
+
+def can_start(task_id, wrong, document_id):
+    task = db.ReviewTask.objects.select_related("plan").filter(pk=task_id).first()
+    return bool(task and task.document_id == document_id and first_ready(task, wrong) == task)
+
+
 def attach_assignment(task_id, wrong, assignment):
     task = db.ReviewTask.objects.select_related("plan").get(pk=task_id)
-    if (task.wrong_id != wrong.pk or task_status(task, wrong) != "pending"
-            or task.available_at > timezone.now()
+    if (first_ready(task, wrong) != task
             or assignment.question.evidence.get("document_id") != task.document_id):
         return False
     if task.assignment_id == assignment.pk:

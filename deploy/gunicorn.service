@@ -3,14 +3,16 @@ Description=Courseware Quiz & Resolver Django Web App (Gunicorn)
 After=network.target
 
 [Service]
+UMask=0027
 Type=simple
 User=www-data
 Group=www-data
 WorkingDirectory=/srv/courseware/repo
 EnvironmentFile=/srv/courseware/.env
+ExecStartPre=/usr/bin/test "${DJANGO_DEBUG}" = false
 ExecStart=/srv/courseware/venv/bin/gunicorn config.wsgi:application \
     --bind 127.0.0.1:8000 \
-    --workers 3 \
+    --umask 0o027 --workers 3 \
     --threads 2 \
     --timeout 60 \
     --access-logfile /srv/courseware/logs/gunicorn-access.log \

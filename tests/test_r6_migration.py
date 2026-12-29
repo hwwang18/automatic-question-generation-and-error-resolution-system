@@ -1,6 +1,5 @@
 """R6 / MIG: db.0009 must not remove an existing admin's permissions."""
 import pytest
-from django.contrib.auth.models import Permission
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
@@ -18,7 +17,10 @@ def test_r6_migration_preserves_admin_and_creates_teacher():
     previous = [("db", "0008_evaluation_evidence")]
     executor.migrate(previous)
     try:
-        admin = db.User.objects.create_user(
+        old = executor.loader.project_state(previous).apps
+        User = old.get_model("db", "User")
+        Permission = old.get_model("auth", "Permission")
+        admin = User.objects.create_user(
             username="oldadmin", password=PASSWORD, display_name="旧管理员",
             role=db.Role.STUDENT, is_staff=True,
         )
@@ -30,19 +32,19 @@ def test_r6_migration_preserves_admin_and_creates_teacher():
         saved_permission_ids = sorted(
             admin.user_permissions.values_list("id", flat=True)
         )
-        teacher = db.User.objects.create_user(
+        teacher = User.objects.create_user(
             username="oldteacher", password=PASSWORD, role=db.Role.TEACHER
         )
-        student = db.User.objects.create_user(
+        student = User.objects.create_user(
             username="oldstudent", password=PASSWORD, role=db.Role.STUDENT
         )
         teacher_id = teacher.pk
         student_id = student.pk
-        course = db.Course.objects.create(id="oldcourse", name="旧课程")
-        classroom = db.Classroom.objects.create(
+        course = old.get_model("db", "Course").objects.create(id="oldcourse", name="旧课程")
+        classroom = old.get_model("db", "Classroom").objects.create(
             class_id="oldclass", course=course, name="旧班", teacher=teacher
         )
-        db.ClassMembership.objects.create(classroom=classroom, student=student)
+        old.get_model("db", "ClassMembership").objects.create(classroom=classroom, student=student)
 
         executor = MigrationExecutor(connection)
         executor.migrate(latest)

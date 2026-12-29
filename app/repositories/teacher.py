@@ -334,7 +334,8 @@ class DjangoTeacherRepository:
             if decision == "rejected":
                 row.status = db.QuestionStatus.REJECTED
                 row.save(update_fields=["status", "updated_at"])
-                row.assignments.filter(consumed=False).update(revoked=True)
+                from app.services.publication import invalidate_questions
+                invalidate_questions([row.pk])
             db.QuestionReview.objects.create(question=row, reviewer_id=reviewer_id,
                 decision=decision, note=note[:1000])
             return row.to_schema()

@@ -175,7 +175,9 @@ def test_conflicting_answer_requires_review(setup):
     upload(teacher); build()
     original = rows().get(status="active")
     snapshot = (original.stem, original.answer, original.evidence)
-    upload(teacher); build(answer="B")
+    job = upload(teacher); build(answer="B")
+    job.refresh_from_db()
+    assert job.diagnostics["fr13"]["conflicts"] == 1
     original.refresh_from_db()
     assert (original.stem, original.answer, original.evidence) == snapshot
     assert rows().filter(status="active").count() == 1
@@ -234,3 +236,7 @@ def test_build_diagnostics_identify_duplicate_and_original(setup):
     assert decision["reason"] == duplicate.decision_reason and "重复" in decision["reason"]
     assert first_job.document_id != second_job.document_id
     assert second_job.active_question_count == 0
+    assert second_job.status == "succeeded"
+    assert second_job.diagnostics["fr13"] == {"duplicates": 1, "conflicts": 0, "skipped": 0}
+    page = teacher.get(f"/teacher/classes/cls_01/jobs/{second_job.pk}/").content.decode()
+    assert "重复拦截 1" in page and "冲突转待复核 0" in page and "跳过 0" in page
