@@ -3,10 +3,12 @@
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from app.core.ids import new_id
-from app.core.schemas import ReviewRound
+from app.core.schemas import PolicyConfig, ReviewRound
 from app.db import models as db
 from app.services.publication import version
 
@@ -109,3 +111,16 @@ def attach_assignment(task_id, wrong, assignment):
         return False
     return bool(db.ReviewTask.objects.filter(pk=task.pk, status="pending",
         assignment_id=task.assignment_id).update(assignment=assignment))
+
+
+def replan_review_plan(student_id, class_id, review_service):
+    """在同一事务内按最新复盘报告重建学生可执行计划。"""
+    with transaction.atomic():
+        db.ClassMembership.objects.filter(student_id=student_id,
+            classroom_id=class_id).update(student_id=F("student_id"))
+        report = db.ReviewReport.objects.filter(student_id=student_id,
+            classroom_id=class_id, summary__attempts__gt=0).first()
+        if report:
+            policy = PolicyConfig()
+            ranked, _ = review_service.rank_student(student_id, class_id, policy)
+            create_plan(report, ranked, policy, link_report=False)

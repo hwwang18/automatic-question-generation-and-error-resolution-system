@@ -1,0 +1,20 @@
+# R5 整改前基线（隔离环境）
+
+日期：2026-12-29
+代码：handoff/r1-20261229 @ 5b090f5（工作树仅新增 R5 测试）
+环境：Ubuntu 24.04，Python 3.12.3，Django 5.2.20，pytest 9.2.0，独立临时 SQLite 文件与 Mock；未连接正式库、未调用真实模型。
+
+## 既有全量基线（改动前）
+
+命令：LLM_MODE=mock PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 DJANGO_SETTINGS_MODULE=config.settings DJANGO_DB_PATH=/tmp/r5base/base.sqlite3 DJANGO_TEST_DB_PATH=/tmp/r5base/test.sqlite3 TRACE_DIR=/tmp/r5base/trace COURSEWARE_ROOT=/tmp/r5base/uploads /home/robot/CS_net/venv/bin/python -m pytest -p django -o addopts= -p no:cacheprovider -q --tb=short --basetemp /tmp/r5base/pytest
+结果：301 passed, 1 skipped in 76.23s。跳过项为单独启用的 TC-P1-04-02 负载用例。
+
+## 新增 R5 测试在基线上的失败
+
+- tests/test_evaluation_metrics.py：12 failed、2 passed。失败的 12 项覆盖引文分档/重出指标、`BuildExecution` 执行批次、旧批次缺失字段、Trace 网络重试、存储捕获、失败重试保留和停用取消。通过的两项是既有学生评测行为（截止时间回放、重开再消解）。
+- tests/test_r5_migration.py：1 failed，`Node ('db','0008_evaluation_evidence') not a valid node`。
+- tests/test_event_replay_scaling.py：收集失败，`ModuleNotFoundError: No module named 'app.services.evaluation'`；旧命令中的嵌套 `replay(previous)` 为平方级回放，且尚无线性扫描计数。
+
+## 结论
+
+基线证明 P0-03 缺少按执行批次持久化的引文/重出/失败证据与评测输出；P2-04 缺少单遍线性回放实现。以上测试为整改后验收入口，不以削弱断言规避失败。

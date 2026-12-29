@@ -1,0 +1,36 @@
+# R6 整改后验证（隔离环境）
+
+日期：2026-12-30
+代码：handoff/r1-20261229 @ 5b090f5 加本地 R5/R6 改动（未提交）
+候选：deploy/candidate.sha256，173 项，SHA-256 889dc4827ac3c518bfb1e993fd3d79edf64536a9448ea00d71034b4ae96f687a
+环境：Ubuntu 24.04，Python 3.12.3，Django 5.2.20，pytest 9.2.0，独立临时 SQLite 文件库、Mock/受控数据；未连接正式库或真实模型。
+
+## 定向与关联测试
+
+- R6 新增 17 项全部通过：test_management_permissions.py 11、test_r6_migration.py 1、test_static_dependencies.py 5。管理员入口与只读审计页测试单独复跑通过，其余由全量回归覆盖。
+- 受影响旧测试 29 项通过：test_registration.py、test_classrooms.py、test_delivery_pages.py、test_teacher_ui.py、test_teacher_e2e.py、test_ui_navigation_and_workbench.py。旧 test_registration 中的教师创建改为管理员权限夹具，test_classrooms 的加入改为邀请后由学生确认，断言保留并补充确认环节。
+
+## 配置与迁移
+
+- manage.py check：System check identified no issues (0 silenced).
+- manage.py makemigrations --check --dry-run：No changes detected.
+- 空库 migrate --noinput：应用到 db.0009_invitations_and_audit；migrate --check 通过。
+- test_r6_migration.py：从 db.0008 合成数据升级后，管理员 db.add_user 权限 ID、教师/学生、课程、班级和成员关系保留；原管理员首次登录并创建教师成功，审计记录 actor 正确。
+- check_admin_access：隔离库无管理员时按预期抛 CommandError；有管理员时列出账号名和数量；导出候选空库上运行同样按预期失败。正式部署管理员未在本地核验。
+
+## 候选与全量回归
+
+- python scripts/export_candidate.py：173 项校验并导出到新目录。
+- 导出目录 manage.py check、makemigrations --check --dry-run、空库迁移到 db.0009、migrate --check：通过。
+- 源目录全量 pytest：339 passed, 1 skipped in 96.12s。
+- 导出候选全量 pytest：339 passed, 1 skipped in 103.18s。
+- 跳过项为需单独启用的 TC-P1-04-02；P1-04 性能待服务器复验，D5 未批准。
+
+## P1-10 / P2-05 验证要点
+
+- P1-10：普通教师、仅 staff 无权限、非 staff 但有权限均不能创建教师；授权管理员创建教师不继承管理员标记和权限；教师只能在本班创建学生；跨班邀请/移出 404；学生不能访问教师管理页；附加管理员字段被忽略；旧 action=add 不能绕过邀请确认；学生确认后才产生成员关系，拒绝/撤回不产生成员关系；管理员后台入口和只读审计页可访问。
+- P2-05：base 不再请求 unpkg，只加载本地 htmx 2.0.4；来源 tarball SHA-512/SHA-256、资源 SHA-256/SRI 与 0BSD 许可证齐全；collectstatic 结果与源文件哈希一致；建库轮询从 running/extract 更新到 succeeded；答题表单保留普通 method/action，不带 HX 头直接 POST 仍保存作答和错题。
+
+## 未验边界
+
+未连接正式部署、未使用正式数据库、未调用真实付费模型、未做真实浏览器、禁用脚本手工验收或 Ubuntu 实机部署验收；D5 仍未批准，P1-04 待服务器复验，R7 结构解耦与 R8 全量/实机验收尚未开始。正式服务器在升级前必须运行 check_admin_access。

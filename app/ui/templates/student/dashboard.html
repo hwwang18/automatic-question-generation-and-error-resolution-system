@@ -10,6 +10,29 @@
 
 {% block content %}
 <section class="page">
+  {% if pending_invitations %}
+  <div class="panel">
+    <div class="section-head"><h2>班级邀请 · {{ pending_invitations|length }}</h2></div>
+    {% for invitation in pending_invitations %}
+    <article class="state-row" style="box-shadow:none;padding:13px 15px">
+      <div>
+        <h2 style="font-size:.9rem">{{ invitation.classroom.name }}</h2>
+        <p class="xs muted">邀请人：{{ invitation.invited_by.display_name|default:invitation.invited_by.username }} · 确认后才会加入班级</p>
+      </div>
+      <div class="action-row">
+        <form method="post" action="{% url 'student_invitation_accept' invitation.pk %}">
+          {% csrf_token %}
+          <button class="button button--sm" type="submit">确认加入</button>
+        </form>
+        <form method="post" action="{% url 'student_invitation_decline' invitation.pk %}">
+          {% csrf_token %}
+          <button class="button button--secondary button--sm" type="submit">暂不加入</button>
+        </form>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
   {% if primary_card %}
   <div class="hero-banner">
     <div style="flex:1;min-width:0">

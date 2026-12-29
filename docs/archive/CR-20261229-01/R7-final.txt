@@ -1,0 +1,33 @@
+# R7 整改后验证（隔离环境）
+
+日期：2026-12-30
+代码：handoff/r1-20261229 @ 5b090f5 加本地 R5/R6/R7 改动（未提交）
+候选：deploy/candidate.sha256，195 项，SHA-256 0439a8aacc7880c5f1ebf17abf358ce1e1e000a51b1cf174c8bc6caef6d5302e
+环境：Ubuntu 24.04，Python 3.12.3，Django 5.2.20，pytest 9.2.0，独立临时 SQLite 文件库与 Mock；未连接正式库或真实模型。
+
+## 结构拆分验证
+
+- tests/test_r7_module_split.py：49 项通过。包含 16 条教师路由、17 条学生路由的名称/路径反向解析；旧公开导入对象身份；教师端 12 个视图、学生端 17 个视图归属拆分模块；教师/学生视图与 context_processors 源码不含 db.、.objects、transaction.atomic、RawSQL；学生提交视图保持运行时 submission_orchestrator 查找；子进程导入全部拆分模块、旧入口与 URLconf 时捕获 0 条数据库查询。
+- 初版 R7 结构测试在 R6 基线上为 16 failed、33 passed；33 项已通过的是既有 URL 兼容断言，16 项失败覆盖缺失模块、ORM 仍留在视图/context_processors 与导入探测。
+- 主代理定向集合 118 项通过（结构测试、教师 UI/端到端、导航工作台、投放生命周期、学生流、题单、幂等、R4 rail、复习计划）。
+
+## 教师/学生端模块
+
+- 教师入口 app/ui/teacher.py 保留旧公开导入与 urlpatterns；新增 app/repositories/teacher.py、app/services/upload.py、app/services/teacher.py、app/ui/teacher_views/*。视图通过仓储/服务/控制器调用，不直接访问 ORM；停用与投放由 services.publication 执行。
+- 学生入口 app/ui/student.py 保留旧查询别名、视图函数、submission_orchestrator 与 urlpatterns；新增 app/queries/student.py、app/queries/navigation.py、app/ui/student_views/*；context_processors 调用导航查询服务。查询仅在 queries/repositories/services，判分仍由统一 submission_orchestrator 执行，重规划事务迁入 services.review_plan。
+- R7 不新增模型迁移，db.0009 保持不变；模板、URL 名称/路径和业务语义不变。
+
+## 配置、迁移与候选
+
+- manage.py check：System check identified no issues (0 silenced).
+- manage.py makemigrations --check --dry-run：No changes detected.
+- 空库 migrate：应用至 db.0009_invitations_and_audit；migrate --check 通过。
+- python scripts/export_candidate.py：195 项校验并导出到新目录。
+- 导出目录 manage.py check、makemigrations --check --dry-run、空库迁移到 db.0009、migrate --check：通过。
+- 源目录全量 pytest：388 passed, 1 skipped in 98.03s。
+- 导出候选全量 pytest：388 passed, 1 skipped in 101.65s。
+- 跳过项为需单独启用的 TC-P1-04-02；P1-04 性能待服务器复验，D5 未批准。
+
+## 未验边界
+
+未连接正式部署、未使用正式数据库、未调用真实付费模型、未做真实浏览器、禁用脚本手工验收或 Ubuntu 实机部署验收；D5 仍未批准，P1-04 待服务器复验，R8 全量/实机/真实模型抽检尚未开始。正式服务器升级前仍须运行 check_admin_access。

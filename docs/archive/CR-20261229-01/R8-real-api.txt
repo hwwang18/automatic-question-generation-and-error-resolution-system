@@ -1,0 +1,30 @@
+=== R8 real model API usage (authorized by user 2026-12-30) ===
+Environment: isolated Ubuntu 24.04.4, Python 3.12.3, Django 5.2.20, /tmp/r8-real SQLite.
+Model: deepseek-chat via https://api.deepseek.com; LLM_MODE=api. The API key was passed only as a process environment variable and is not stored in this file or repository.
+The host NO_PROXY value contained [::1], which httpx rejects; a local-only no_proxy was supplied for these calls. This is a host environment issue, not an application change.
+
+-- build run: trace.jsonl aggregate --
+LLM:A1 n=18 tokens=9452 cost=0.018904 validation={ok:18}
+LLM:A2 n=58 tokens=56611 cost=0.113222 validation={ok:58}
+validate:A2 n=171 tokens=0 cost=0 validation={ok:165, failed:6}
+build total LLM calls=76 tokens=66063 estimated_cost=0.132126
+PPTX job job_e53b270e5f22: 26 KPs, 78 active, 0 needs_review; A1=9, A2=27, trace requests=36
+PDF  job job_3aff0a6e01e4: 29 KPs, 86 active, 1 needs_review; A1=9, A2=31, trace requests=40
+PDF needs_review reason: answer or quote conflict with an existing same-class question; expected dedup rule.
+
+-- one real online followup --
+Student s01 answered q_022abfd6c3da4b4d6392472c6b7f84997478773bbbdcac7be39d494b1c7b incorrectly (option A; correct C).
+Online job e626d9f6958c completed with status done; feedback generated with exact evidence.
+LLM:A3 n=1 tokens=481 cost=0.000962 validation=ok
+LLM:A2 n=1 tokens=788 cost=0.001576 validation=ok (this is the A2V variant call)
+validate:A2V n=1 validation=ok
+Variant q_022abfd6c3da4b4d6392472c6b7f84997478773bbbdcac7be39d494b1c7b-vcd1292c4ace2 status=active
+
+-- connectivity probe --
+LLM:A1 n=1 tokens=53 cost=0.000106 validation=ok
+
+-- overall --
+Total LLM calls: 79 (76 build + 2 online + 1 probe)
+Total tokens: 67385
+Project-estimated cost (0.002 yuan / 1K tokens): 0.134770
+Actual provider billing must be checked in the DeepSeek console. No key or full prompt content is included here.

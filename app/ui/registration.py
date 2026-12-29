@@ -2,14 +2,15 @@
 from django import forms
 from django.contrib import messages
 from django.contrib.auth.forms import UserCreationForm
-from django.db import IntegrityError, transaction
+from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError
 from django.shortcuts import redirect, render
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
-from app.auth.permissions import teacher_required
-from app.core.ids import new_id
-from app.db.models import Classroom, ClassMembership, Course, Role, User
+from app.auth.permissions import can_manage_teachers, login_required_view
+from app.db.models import Classroom, Role, User
+from app.services.management import create_student_account, create_teacher_account
 
 
 class AccountForm(UserCreationForm):
@@ -52,31 +53,29 @@ class TeacherForm(AccountForm):
 
 
 @sensitive_post_parameters("password1", "password2")
-@teacher_required
+@login_required_view
 @require_http_methods(["GET", "POST"])
 def register(request, *, role):
+    if role == Role.TEACHER:
+        if not can_manage_teachers(request.user):
+            raise PermissionDenied("当前账号无权创建教师")
+    elif getattr(request.user, "role", None) != Role.TEACHER:
+        raise PermissionDenied("当前账号无权创建学生")
+
     data = request.POST if request.method == "POST" else None
     student = role == Role.STUDENT
     form = StudentForm(data, teacher=request.user) if student else TeacherForm(data)
     if student and request.method == "GET":
         form.initial["classroom"] = request.GET.get("class_id") or request.session.get("teacher_class_id")
     if request.method == "POST" and form.is_valid():
-        account = form.save(commit=False)
-        account.role = role
         try:
-            with transaction.atomic():
-                account.save()
-                if student:
-                    classroom = form.cleaned_data["classroom"]
-                    ClassMembership.objects.create(classroom=classroom, student=account)
-                else:
-                    course = Course.objects.create(name=form.cleaned_data["course_name"])
-                    classroom = Classroom.objects.create(
-                        class_id=new_id("cls_"), name=form.cleaned_data["class_name"],
-                        teacher=account, course=course,
-                    )
+            if student:
+                account, classroom = create_student_account(actor=request.user, form=form)
+            else:
+                account, classroom = create_teacher_account(actor=request.user, form=form)
         except IntegrityError:
-            if not User.objects.filter(username=account.username).exists():
+            username = form.cleaned_data["username"]
+            if not User.objects.filter(username=username).exists():
                 raise
             form.add_error("username", "登录账号已存在，请换一个。")
         else:
@@ -84,5 +83,8 @@ def register(request, *, role):
             messages.success(request, f"{account.get_role_display()}账号 {account.username} 创建成功，{action}「{classroom.name}」。")
             return redirect(request.path)
     return render(request, "teacher/register.html", {
-        "form": form, "student": student, "nav_section": "register",
+        "form": form,
+        "student": student,
+        "nav_section": "register",
+        "can_create_teacher": can_manage_teachers(request.user),
     })

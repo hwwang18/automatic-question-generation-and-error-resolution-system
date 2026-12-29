@@ -123,6 +123,11 @@ def test_parallel_commits_leave_one_open(setup):
     class DeferredStore(DjangoBuildJobStore):
         def commit_build_results(self, **kwargs):
             pending.append(kwargs)
+            questions = kwargs["questions"]
+            return (
+                sum(1 for question in questions if question.status == "active"),
+                sum(1 for question in questions if question.status == "needs_review"),
+            )
     for _ in range(2):
         upload(teacher)
         build(store=DeferredStore())

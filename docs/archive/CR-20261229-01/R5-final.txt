@@ -1,0 +1,31 @@
+# R5 整改后验证（隔离环境）
+
+日期：2026-12-29
+代码：handoff/r1-20261229 @ 5b090f5 加本地 R5 改动（未提交）
+候选：deploy/candidate.sha256，163 项，SHA-256 30af494a3288937a4bca9b8b7e44e7f590dbed34bfeb6112cb2c0a3885df0510
+环境：Ubuntu 24.04，Python 3.12.3，Django 5.2.20，pytest 9.2.0，独立临时 SQLite 文件库、Mock/受控 HTTP；未连接正式库或真实模型。
+运行器注意：本机系统 Python 有 ROS pytest 插件，使用 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 并 -p django 显式加载 pytest-django。
+
+## 定向与关联测试
+
+命令（源目录）：
+LLM_MODE=mock PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 DJANGO_SETTINGS_MODULE=config.settings DJANGO_DB_PATH=/tmp/r5lead/base.sqlite3 DJANGO_TEST_DB_PATH=/tmp/r5lead/test.sqlite3 TRACE_DIR=/tmp/r5lead/trace COURSEWARE_ROOT=/tmp/r5lead/uploads /home/robot/CS_net/venv/bin/python -m pytest -p django -o addopts= -p no:cacheprovider -q --tb=short --basetemp /tmp/r5lead/pytest tests/test_evaluate_course.py tests/test_evaluation_metrics.py tests/test_event_replay_scaling.py tests/test_r5_migration.py tests/test_build_repair.py tests/test_worker.py tests/test_publication_lifecycle.py tests/test_r3_dedup.py
+结果：58 passed in 21.78s。
+
+## 配置与迁移
+
+- manage.py check：System check identified no issues (0 silenced).
+- manage.py makemigrations --check --dry-run：No changes detected.
+- 空库 migrate --noinput：应用到 db.0008_evaluation_evidence；migrate --check 通过。
+- test_r5_migration.py：从 db.0007 合成数据升级到 db.0008，旧表逐列不变，BuildExecution 不回填，旧 Question.build_execution_id 为 null。
+
+## 候选导出与全量
+
+- python scripts/export_candidate.py：163 项校验并导出到新目录。
+- 导出目录 manage.py check、makemigrations --check --dry-run、空库迁移到 db.0008：通过。
+- 候选全量 pytest：322 passed, 1 skipped in 85.72s；源目录全量：322 passed, 1 skipped in 84.11s。
+- 跳过项为需单独启用的 TC-P1-04-02；P1-04 性能待服务器复验，D5 未批准。
+
+## 未验边界
+
+未连接正式部署、未使用正式数据库、未调用真实付费模型、未做真实浏览器与 Ubuntu 实机部署验收；真实课件/模型样本抽检仍留待 R8。

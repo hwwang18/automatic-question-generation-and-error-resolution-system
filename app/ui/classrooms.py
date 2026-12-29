@@ -2,13 +2,19 @@
 from django import forms
 from django.contrib import messages
 from django.db import transaction
-from django.http import HttpResponseBadRequest
+from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
 
 from app.auth.permissions import teacher_required
 from app.core.ids import new_id
-from app.db.models import Classroom, ClassMembership, Course, Role, User
+from app.db.models import Classroom, Course, ManagementAuditAction
+from app.services.management import (
+    cancel_invitation,
+    invite_existing_student,
+    record_management_audit,
+    remove_class_member,
+)
 
 
 class NewClassForm(forms.Form):
@@ -44,6 +50,12 @@ def create_class(request):
             course = data["course"] or Course.objects.create(name=data["new_course"])
             cls = Classroom.objects.create(class_id=new_id("cls_"), teacher=request.user,
                                            name=data["name"], course=course)
+            record_management_audit(
+                request.user,
+                ManagementAuditAction.CLASS_CREATED,
+                classroom=cls,
+                detail={"name": cls.name, "course_id": course.pk},
+            )
         messages.success(request, f"已创建「{cls.name}」，现在可以添加学生。")
         return redirect("teacher_manage_class", class_id=cls.pk)
     return render(request, "teacher/create_class.html", {"form": form})
@@ -65,23 +77,51 @@ def manage_class(request, class_id):
             else:
                 cls.name = name
                 cls.save(update_fields=["name"])
+                record_management_audit(
+                    request.user,
+                    ManagementAuditAction.CLASS_RENAMED,
+                    classroom=cls,
+                    detail={"name": name},
+                )
                 messages.success(request, "班级名称已更新。")
-        elif action == "add":
+        elif action in ("invite", "add"):
             username = request.POST.get("username", "").strip()
-            student = User.objects.filter(username=username, role=Role.STUDENT, is_active=True).first()
-            if not student:
+            invitation, outcome = invite_existing_student(
+                actor=request.user, classroom=cls, username=username
+            )
+            if outcome == "missing":
                 messages.error(request, "未找到可用的学生账号，请检查登录账号或先注册。")
+            elif outcome == "member":
+                messages.info(request, "该学生已在本班。")
+            elif outcome == "pending":
+                messages.info(request, "已存在待确认邀请，请等待学生登录确认。")
             else:
-                _, created = ClassMembership.objects.get_or_create(classroom=cls, student=student)
-                if created:
-                    messages.success(request, f"已将 {student.username} 加入「{cls.name}」。")
-                else:
-                    messages.info(request, "该学生已在本班。")
+                messages.success(
+                    request,
+                    f"已向 {invitation.student.username} 发送「{cls.name}」的加入邀请，"
+                    "学生登录确认后加入。",
+                )
+        elif action == "cancel_invite":
+            invitation = cancel_invitation(
+                actor=request.user,
+                classroom=cls,
+                invitation_id=request.POST.get("invitation_id", ""),
+            )
+            if invitation is None:
+                messages.error(request, "待确认邀请不存在或已处理。")
+            else:
+                messages.success(request, "班级邀请已撤回。")
         elif action == "remove":
-            membership = get_object_or_404(cls.memberships, student_id=request.POST.get("student_id"))
-            username = membership.student.username
-            membership.delete()
-            messages.success(request, f"已将 {username} 移出本班，账号和历史记录已保留。")
+            student = remove_class_member(
+                actor=request.user,
+                classroom=cls,
+                student_id=request.POST.get("student_id", ""),
+            )
+            if student is None:
+                raise Http404("成员不存在或无权访问")
+            messages.success(
+                request, f"已将 {student.username} 移出本班，账号和历史记录已保留。"
+            )
         else:
             return HttpResponseBadRequest("未知操作")
         return redirect("teacher_manage_class", class_id=cls.pk)
@@ -90,4 +130,7 @@ def manage_class(request, class_id):
     return render(request, "teacher/manage_class.html", {
         "classroom": cls,
         "roster": cls.memberships.select_related("student").order_by("student__username"),
+        "invitations": cls.invitations.filter(status="pending")
+        .select_related("student")
+        .order_by("-created_at"),
     })

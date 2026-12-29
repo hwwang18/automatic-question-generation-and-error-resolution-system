@@ -108,8 +108,12 @@ class BuildJobStore(Protocol):
         questions: list[Question],
         metrics: ExtractionMetrics,
         run_token: str,
-    ) -> None:
-        """在单个数据库事务内写入 KP、题目并置任务为 succeeded（须保证重试幂等）。"""
+    ) -> tuple[int, int]:
+        """在单个数据库事务内写入 KP、题目并置任务为 succeeded（须保证重试幂等）。
+
+        返回（开放题数, 待复核题数）：以提交阶段经过同班重复/冲突判定后的最终状态为准，
+        供完成日志与任务计数保持一致。
+        """
         ...
 
 
@@ -124,6 +128,7 @@ class InMemoryBuildJobStore:
         self.kps_by_doc: dict[str, list[KnowledgePoint]] = {}
         self.questions_by_doc: dict[str, list[Question]] = {}
         self.metrics_by_job: dict[str, ExtractionMetrics] = {}
+        self.executions: dict[str, dict] = {}
 
     def enqueue(self, task: BuildJobTask, *, initial_status: BuildJobStatus = "queued") -> BuildJob:
         now = datetime.now(timezone.utc)
@@ -157,10 +162,16 @@ class InMemoryBuildJobStore:
         return job
 
     def mark_stale_running_jobs_interrupted(self) -> int:
-        count = 0
         now = datetime.now(timezone.utc)
+        count = 0
         for job in self.jobs.values():
             if job.status == "running":
+                for execution in self.executions.values():
+                    if execution["job_id"] == job.job_id and execution["status"] == "running":
+                        execution["status"] = "interrupted"
+                        execution["finished_at"] = now
+                        execution["failure_stage"] = "interrupted"
+                        execution["failure_message"] = "建库进程意外中断，请点击重试"
                 job.status = "interrupted"
                 job.progress_stage = "interrupted"
                 job.error_message = "建库进程意外中断，请点击重试"
@@ -182,6 +193,13 @@ class InMemoryBuildJobStore:
                     history.append(snapshot)
                 job.diagnostics = {"history": history}
                 job.updated_at = now
+                run_id = f"{job_id}_{job.run_token[:12]}"
+                self.executions[run_id] = {
+                    "run_id": run_id, "job_id": job_id, "run_token": job.run_token,
+                    "status": "running", "target_question_count": 0, "diagnostics": {},
+                    "failure_stage": "", "failure_message": "",
+                    "started_at": now, "finished_at": None,
+                }
                 return replace(self.tasks[job_id], run_token=job.run_token)
         return None
 
@@ -204,6 +222,27 @@ class InMemoryBuildJobStore:
         job.progress_stage = progress_stage
         job.error_message = error_message
         job.updated_at = datetime.now(timezone.utc)
+        for execution in self.executions.values():
+            if execution["job_id"] != job_id or execution["run_token"] != run_token:
+                continue
+            if diagnostics is not None:
+                execution["diagnostics"].update(diagnostics)
+                if "target_question_count" in diagnostics:
+                    execution["target_question_count"] = int(diagnostics["target_question_count"] or 0)
+            if status == "failed":
+                failure = (diagnostics or {}).get("failure") or execution["diagnostics"].get("failure") or {}
+                execution.update(
+                    status="failed", finished_at=datetime.now(timezone.utc),
+                    failure_stage=failure.get("stage", ""),
+                    failure_message=failure.get("message", "") or error_message,
+                )
+            elif status == "succeeded":
+                execution.update(status="succeeded", finished_at=datetime.now(timezone.utc),
+                                 failure_stage="", failure_message="")
+            elif status == "interrupted":
+                execution.update(status="interrupted", finished_at=datetime.now(timezone.utc),
+                                 failure_stage="interrupted",
+                                 failure_message=error_message or "建库进程意外中断，请点击重试")
 
     def save_parsed_blocks(
         self,
@@ -227,7 +266,7 @@ class InMemoryBuildJobStore:
         questions: list[Question],
         metrics: ExtractionMetrics,
         run_token: str,
-    ) -> None:
+    ) -> tuple[int, int]:
         job = self.jobs[job_id]
         if job.status != "running" or job.run_token != run_token:
             raise StaleBuildRun(job_id)
@@ -244,6 +283,11 @@ class InMemoryBuildJobStore:
         job.progress_stage = "succeeded"
         job.error_message = ""
         job.updated_at = datetime.now(timezone.utc)
+        for execution in self.executions.values():
+            if execution["job_id"] == job_id and execution["run_token"] == run_token:
+                execution.update(status="succeeded", finished_at=datetime.now(timezone.utc),
+                                 failure_stage="", failure_message="")
+        return job.active_question_count, job.needs_review_count
 
 
 def _select_blocks_for_kp(kp: KnowledgePoint, all_blocks: list[ParsedBlock]) -> list[ParsedBlock]:
@@ -449,7 +493,10 @@ class CourseBuildWorker:
             # 阶段 3：A2 并发批量出题（写事务外执行）
             self.store.update_job_progress(
                 task.job_id, status="running", progress_stage="authoring", run_token=task.run_token,
-                diagnostics={"authoring_progress": {"done": 0, "total": active_kp_count}},
+                diagnostics={
+                    "authoring_progress": {"done": 0, "total": active_kp_count},
+                    "target_question_count": active_kp_count * task.questions_per_kp,
+                },
             )
 
             def _report_authoring_progress(done: int, total: int) -> None:
@@ -477,7 +524,7 @@ class CourseBuildWorker:
             self.store.update_job_progress(
                 task.job_id, status="running", progress_stage="committing", run_token=task.run_token
             )
-            self.store.commit_build_results(
+            active_q_count, needs_review_count = self.store.commit_build_results(
                 job_id=task.job_id,
                 document_id=task.document_id,
                 kps=kps,
@@ -548,39 +595,63 @@ class DjangoBuildJobStore:
     """基于 Django ORM 的建库任务仓储实现（与 app/db/models.py 完整对接）。"""
 
     def mark_stale_running_jobs_interrupted(self) -> int:
+        from django.db import transaction
         from app.db import models as db
 
-        return db.BuildJob.objects.filter(status=db.BuildJobStatus.RUNNING).update(
-            status=db.BuildJobStatus.INTERRUPTED,
-            progress_stage="interrupted",
-            error_message="建库进程意外中断，请点击重试",
-            run_token="",
-        )
+        now = datetime.now(timezone.utc)
+        with transaction.atomic():
+            # 先在同事务把对应执行快照标为 interrupted，再更新 BuildJob，避免更新后查不到。
+            db.BuildExecution.objects.filter(
+                status=db.BuildExecutionStatus.RUNNING,
+                job__status=db.BuildJobStatus.RUNNING,
+            ).update(
+                status=db.BuildExecutionStatus.INTERRUPTED,
+                finished_at=now,
+                failure_stage="interrupted",
+                failure_message="建库进程意外中断，请点击重试",
+                updated_at=now,
+            )
+            return db.BuildJob.objects.filter(status=db.BuildJobStatus.RUNNING).update(
+                status=db.BuildJobStatus.INTERRUPTED,
+                progress_stage="interrupted",
+                error_message="建库进程意外中断，请点击重试",
+                run_token="",
+                updated_at=now,
+            )
 
     def claim_next_queued_job(self) -> Optional[BuildJobTask]:
         from django.db import transaction
         from app.db import models as db
 
         for _ in range(4):
-            row = (db.BuildJob.objects.select_related("document", "course")
-                   .filter(status=db.BuildJobStatus.QUEUED, document__publication_enabled=True).order_by("created_at").first())
-            if row is None:
-                return None
-            token = uuid.uuid4().hex
-            previous = row.diagnostics or {}
-            history = list(previous.get("history", []))
-            snapshot = {k: v for k, v in previous.items() if k != "history"}
-            if snapshot:
-                history.append(snapshot)
-            claimed = db.BuildJob.objects.filter(
-                pk=row.pk, status=db.BuildJobStatus.QUEUED,
-                document__publication_enabled=True,
-                document__publication_version=row.document.publication_version,
-            ).update(
-                status=db.BuildJobStatus.RUNNING, progress_stage="parsing", error_message="",
-                run_token=token, updated_at=datetime.now(timezone.utc),
-                diagnostics={"history": history, "run_id": f"{row.pk}_{token[:12]}", "started_at": datetime.now(timezone.utc).isoformat()})
-            if claimed:
+            with transaction.atomic():
+                row = (db.BuildJob.objects.select_related("document", "course")
+                       .filter(status=db.BuildJobStatus.QUEUED, document__publication_enabled=True).order_by("created_at").first())
+                if row is None:
+                    return None
+                token = uuid.uuid4().hex
+                now = datetime.now(timezone.utc)
+                run_id = f"{row.pk}_{token[:12]}"
+                previous = row.diagnostics or {}
+                history = list(previous.get("history", []))
+                snapshot = {k: v for k, v in previous.items() if k != "history"}
+                if snapshot:
+                    history.append(snapshot)
+                claimed = db.BuildJob.objects.filter(
+                    pk=row.pk, status=db.BuildJobStatus.QUEUED,
+                    document__publication_enabled=True,
+                    document__publication_version=row.document.publication_version,
+                ).update(
+                    status=db.BuildJobStatus.RUNNING, progress_stage="parsing", error_message="",
+                    run_token=token, updated_at=now,
+                    diagnostics={"history": history, "run_id": run_id, "started_at": now.isoformat()})
+                if not claimed:
+                    continue
+                # 与任务认领同一事务创建执行快照；创建失败整笔回滚，不会只改 BuildJob 不建执行。
+                db.BuildExecution.objects.create(
+                    run_id=run_id, job_id=row.pk, run_token=token,
+                    status=db.BuildExecutionStatus.RUNNING, started_at=now,
+                )
                 return BuildJobTask(job_id=row.pk, document_id=row.document_id,
                     class_id=row.classroom_id, course_id=row.course_id,
                     file_path=row.document.stored_path, file_type=row.document.file_type,
@@ -609,8 +680,42 @@ class DjangoBuildJobStore:
             merged = dict(job.diagnostics or {})
             if diagnostics:
                 merged.update(diagnostics)
+            now = datetime.now(timezone.utc)
             rows.update(status=status, error_message=error_message, diagnostics=merged,
-                        updated_at=datetime.now(timezone.utc))
+                        updated_at=now)
+            execution = db.BuildExecution.objects.filter(
+                job_id=job_id, run_token=run_token
+            ).first()
+            if execution is not None:
+                execution_diagnostics = dict(execution.diagnostics or {})
+                if diagnostics:
+                    execution_diagnostics.update(diagnostics)
+                updates: dict = {"diagnostics": execution_diagnostics, "updated_at": now}
+                if diagnostics and "target_question_count" in diagnostics:
+                    updates["target_question_count"] = int(
+                        diagnostics["target_question_count"] or 0
+                    )
+                if status == "failed":
+                    failure = ((diagnostics or {}).get("failure")
+                               or execution_diagnostics.get("failure") or {})
+                    updates.update(
+                        status=db.BuildExecutionStatus.FAILED,
+                        finished_at=now,
+                        failure_stage=str(failure.get("stage", ""))[:32],
+                        failure_message=str(failure.get("message", "") or error_message),
+                    )
+                elif status == "succeeded":
+                    updates.update(
+                        status=db.BuildExecutionStatus.SUCCEEDED,
+                        finished_at=now, failure_stage="", failure_message="",
+                    )
+                elif status == "interrupted":
+                    updates.update(
+                        status=db.BuildExecutionStatus.INTERRUPTED,
+                        finished_at=now, failure_stage="interrupted",
+                        failure_message=error_message or "建库进程意外中断，请点击重试",
+                    )
+                db.BuildExecution.objects.filter(pk=execution.pk).update(**updates)
 
     def save_parsed_blocks(
         self,
@@ -653,7 +758,7 @@ class DjangoBuildJobStore:
         questions: list[Question],
         metrics: ExtractionMetrics,
         run_token: str,
-    ) -> None:
+    ) -> tuple[int, int]:
         from django.db import transaction
         from app.db import models as db
 
@@ -665,6 +770,10 @@ class DjangoBuildJobStore:
                 status="running", run_token=run_token,
             ).update(progress_stage="committing"):
                 raise StaleBuildRun(job_id)
+            execution = db.BuildExecution.objects.filter(
+                job_id=job_id, run_token=run_token
+            ).first()
+            execution_run_id = execution.run_id if execution is not None else None
             for kp in kps:
                 scoped_kp_id = _scoped_id("kp", document_id, kp.kp_id)
                 kp_id_map[kp.kp_id] = scoped_kp_id
@@ -714,6 +823,7 @@ class DjangoBuildJobStore:
                     q_id=qid,
                     defaults={
                         "kp_id": scoped_kp_id,
+                        "build_execution_id": execution_run_id,
                         "type": q.type,
                         "stem": q.stem,
                         "answer": q.answer,
@@ -754,6 +864,17 @@ class DjangoBuildJobStore:
                 needs_review_count=needs_review_count,
                 error_message="",
             )
+            if execution is not None:
+                execution_diagnostics = dict(execution.diagnostics or {})
+                execution_diagnostics["publication"] = decisions
+                now = datetime.now(timezone.utc)
+                db.BuildExecution.objects.filter(pk=execution.pk).update(
+                    diagnostics=execution_diagnostics,
+                    status=db.BuildExecutionStatus.SUCCEEDED,
+                    finished_at=now, failure_stage="", failure_message="",
+                    updated_at=now,
+                )
+        return active_q_count, needs_review_count
 
 
 def build_default_worker(

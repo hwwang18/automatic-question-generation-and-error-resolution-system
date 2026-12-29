@@ -9,10 +9,10 @@
 
 from __future__ import annotations
 
-from django.db.models import F
-
-from app.db import models as db
-from app.services.publication import published_questions
+from app.auth.permissions import can_manage_teachers
+from app.queries.navigation import (
+    classes_for_user, student_nav_counts, teacher_nav_counts,
+)
 
 _TEACHER_SECTIONS = {
     "teacher_manage_class": "classes",
@@ -36,6 +36,13 @@ _STUDENT_SECTIONS = {
     "student_wrong_book": "wrong_book",
     "student_continue_wrong": "wrong_book",
     "student_review": "review",
+    "student_invitation_accept": "dashboard",
+    "student_invitation_decline": "dashboard",
+}
+
+_ACCOUNT_SECTIONS = {
+    "teacher_register": "register",
+    "teacher_register_teacher": "register",
 }
 
 
@@ -52,6 +59,8 @@ def navigation(request) -> dict:
         "nav_sidebar_class_id": None,
         "nav_counts": {},
         "nav_section": "",
+        "can_manage_teachers": False,
+        "can_access_admin": False,
     }
     user = getattr(request, "user", None)
     if user is None or not user.is_authenticated:
@@ -65,21 +74,17 @@ def navigation(request) -> dict:
 
     role = getattr(user, "role", "")
     if role == "teacher":
-        classes = list(db.Classroom.objects.filter(teacher_id=user.pk).order_by("class_id"))
+        classes = classes_for_user(user, role)
         section_map = _TEACHER_SECTIONS
     elif role == "student":
-        classes = list(
-            db.Classroom.objects.filter(memberships__student_id=user.pk)
-            .distinct()
-            .order_by("class_id")
-        )
+        classes = classes_for_user(user, role)
         section_map = _STUDENT_SECTIONS
     else:
         return empty
 
     match = getattr(request, "resolver_match", None)
     url_name = match.url_name if match else ""
-    nav_section = section_map.get(url_name, "")
+    nav_section = section_map.get(url_name) or _ACCOUNT_SECTIONS.get(url_name, "")
     raw_class_id = match.kwargs.get("class_id") if match else None
 
     active_class = None
@@ -100,41 +105,9 @@ def navigation(request) -> dict:
         if role == "student" and cid in getattr(request, "_student_counts", {}):
             nav_counts = request._student_counts[cid]
         elif role == "teacher":
-            nav_counts = {
-                "docs": db.Document.objects.filter(classroom_id=cid).count(),
-                "active_jobs": db.BuildJob.objects.filter(
-                    classroom_id=cid, status__in=["queued", "running"]
-                ).count(),
-                "questions": db.Question.objects.filter(kp__classroom_id=cid).count(),
-                "active_questions": db.Question.objects.filter(
-                    kp__classroom_id=cid, status="active"
-                ).count(),
-                "needs_review": db.Question.objects.filter(
-                    kp__classroom_id=cid, status="needs_review"
-                ).count(),
-            }
+            nav_counts = teacher_nav_counts(cid)
         elif role == "student":
-            base_qs = (published_questions(cid).filter(variant_of__isnull=True,
-                evidence__match__in=["exact", "normalized"])
-                .exclude(attempts__student_id=user.pk))
-            todo_base = base_qs.count()
-            todo_variants = db.VariantAssignment.objects.filter(
-                wrong__student_id=user.pk, wrong__classroom_id=cid,
-                cycle_no=F("wrong__cycle_no"), consumed=False, revoked=False,
-                question__status="active", question__evidence__match__in=["exact", "normalized"],
-            ).exclude(question__evidence__document_id__in=db.Document.objects.filter(
-                classroom_id=cid, publication_enabled=False).values_list("pk", flat=True)).count()
-            nav_counts = {
-                "todo": todo_base + todo_variants,
-                "history": db.Attempt.objects.filter(
-                    student_id=user.pk, classroom_id=cid
-                ).count(),
-                "wrong_open": db.WrongItem.objects.filter(
-                    student_id=user.pk, classroom_id=cid
-                )
-                .exclude(state="RESOLVED")
-                .count(),
-            }
+            nav_counts = student_nav_counts(user.pk, cid)
 
     return {
         "nav_classes": classes,
@@ -144,4 +117,6 @@ def navigation(request) -> dict:
         "nav_sidebar_class_id": sidebar_class.class_id if sidebar_class else None,
         "nav_counts": nav_counts,
         "nav_section": nav_section,
+        "can_manage_teachers": can_manage_teachers(user),
+        "can_access_admin": bool(getattr(user, "is_staff", False)),
     }

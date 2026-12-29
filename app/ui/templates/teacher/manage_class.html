@@ -48,19 +48,35 @@
           </form>
         </details>
       </div>
-      {% empty %}<p class="small muted">本班暂无学生。可添加已有学生账号，或为新学生注册。</p>{% endfor %}
+      {% empty %}<p class="small muted">本班暂无学生。可邀请已有学生账号，或为新学生注册。</p>{% endfor %}
     </div>
     <div class="bento-stack">
       <div class="panel">
-        <div class="section-head"><h2>添加学生</h2></div>
+        <div class="section-head"><h2>邀请学生</h2></div>
         <form method="post">
           {% csrf_token %}
-          <div class="field"><label for="username">学生登录账号</label>
+          <div class="field"><label for="username">已有学生登录账号</label>
             <input type="text" id="username" name="username" maxlength="150" required autocomplete="off" placeholder="例如 s01"></div>
-          <button class="button" type="submit" name="action" value="add">加入本班</button>
+          <button class="button" type="submit" name="action" value="invite">发送邀请</button>
         </form>
-        <p class="small">还没有账号？ <a href="{% url 'teacher_register' %}?class_id={{ classroom.pk|urlencode }}">注册新学生</a></p>
+        <p class="small">已有账号不会直接加入，学生登录后须本人确认邀请。还没有账号？ <a href="{% url 'teacher_register' %}?class_id={{ classroom.pk|urlencode }}">注册新学生</a></p>
       </div>
+      {% if invitations %}
+      <div class="panel">
+        <div class="section-head"><h2>待确认邀请 · {{ invitations|length }}</h2></div>
+        {% for invitation in invitations %}
+        <div class="roster-entry">
+          <div><strong>{{ invitation.student.display_name|default:invitation.student.username }}</strong>
+            <div class="small muted">{{ invitation.student.username }} · 等待本人确认</div></div>
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="invitation_id" value="{{ invitation.pk }}">
+            <button class="button button--secondary button--sm" type="submit" name="action" value="cancel_invite">撤回邀请</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
       <details class="panel class-edit">
         <summary>修改班级名称</summary>
         <form method="post">

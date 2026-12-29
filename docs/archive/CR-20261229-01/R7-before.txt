@@ -1,0 +1,21 @@
+# R7 整改前基线（隔离环境）
+
+日期：2026-12-30
+代码：handoff/r1-20261229 @ 5b090f5 加本地 R5/R6 改动；工作树新增 R7 结构测试。
+环境：Ubuntu 24.04，Python 3.12.3，Django 5.2.20，pytest 9.2.0，独立临时 SQLite 文件与 Mock；未连接正式库、未调用真实模型。
+
+## 既有全量基线
+
+R6 收尾后的全量回归为 339 passed, 1 skipped（跳过项为需单独启用的 TC-P1-04-02）。
+
+## R7 新增测试在基线上的失败
+
+tests/test_r7_module_split.py 初版在 R6 基线上运行结果为 16 failed、33 passed：
+
+- 33 项通过均为既有的教师/学生 URL 名称与路径反向解析断言。旧路由本来未改变，因此通过不代表拆分完成。
+- 16 项失败：教师端公开导入/拆分模块所有权、学生端公开导入/拆分模块所有权、app.ui.teacher_views.*、app.ui.student_views.*、context_processors 的 ORM 源码隔离，以及导入拆分模块的零数据库查询检查。
+- 失败原因包括 ModuleNotFoundError: app.repositories、app.ui.teacher_views、app.ui.student_views，以及 app.ui.context_processors 仍直接包含 db./.objects 查询。
+
+基线证明教师端与学生端仍把上传、仓储、查询、判分/错题/任务/复盘逻辑与 HTTP 视图混在 teacher.py/student.py 中；context_processors 仍直接做 ORM 查询。以上结构测试作为 R7 整改后验收入口，不以削弱断言规避失败。
+
+命令模式：LLM_MODE=mock PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 DJANGO_SETTINGS_MODULE=config.settings DJANGO_DB_PATH=/tmp/r7red/base.sqlite3 DJANGO_TEST_DB_PATH=/tmp/r7red/test.sqlite3 TRACE_DIR=/tmp/r7red/trace COURSEWARE_ROOT=/tmp/r7red/uploads /home/robot/CS_net/venv/bin/python -m pytest -p django -o addopts= -p no:cacheprovider -q --tb=short --basetemp /tmp/r7red/pytest tests/test_r7_module_split.py

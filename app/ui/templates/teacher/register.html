@@ -7,9 +7,11 @@
     <div class="section-head"><h1>注册账号</h1></div>
     <nav aria-label="选择账号类型" style="display:flex;gap:10px;margin-bottom:16px">
       <a href="{% url 'teacher_register' %}" class="button {% if not student %}button--secondary{% endif %}" {% if student %}aria-current="page"{% endif %}>注册学生</a>
+      {% if can_create_teacher %}
       <a href="{% url 'teacher_register_teacher' %}" class="button {% if student %}button--secondary{% endif %}" {% if not student %}aria-current="page"{% endif %}>注册教师</a>
+      {% endif %}
     </nav>
-    <p class="alert alert--info">{% if student %}学生登录后即可进入所选班级练习。{% else %}新教师将管理独立的新课程和班级，可以上传课件、注册学生和其他教师。{% endif %}</p>
+    <p class="alert alert--info">{% if student %}学生登录后即可进入所选班级练习；已有账号加入班级必须由学生本人确认邀请。{% else %}只有授权管理员可以创建教师账号。新教师将管理独立的新课程和班级，可以上传课件、注册本班学生。{% endif %}</p>
     <form method="post">
       {% csrf_token %}
       {{ form.non_field_errors }}

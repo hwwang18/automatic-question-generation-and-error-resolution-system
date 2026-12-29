@@ -1,0 +1,107 @@
+=== OS and toolchain ===
+PRETTY_NAME="Ubuntu 24.04.4 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+Python 3.12.3
+5.2.20
+gunicorn (version 27.0.1)
+=== manage check and migrations ===
+System check identified no issues (0 silenced).
+No changes detected
+Operations to perform:
+  Apply all migrations: admin, auth, contenttypes, db, sessions
+Running migrations:
+  Applying contenttypes.0001_initial... OK
+  Applying contenttypes.0002_remove_content_type_name... OK
+  Applying auth.0001_initial... OK
+  Applying auth.0002_alter_permission_name_max_length... OK
+  Applying auth.0003_alter_user_email_max_length... OK
+  Applying auth.0004_alter_user_username_opts... OK
+  Applying auth.0005_alter_user_last_login_null... OK
+  Applying auth.0006_require_contenttypes_0002... OK
+  Applying auth.0007_alter_validators_add_error_messages... OK
+  Applying auth.0008_alter_user_username_max_length... OK
+  Applying auth.0009_alter_user_last_name_max_length... OK
+  Applying auth.0010_alter_group_name_max_length... OK
+  Applying auth.0011_update_proxy_permissions... OK
+  Applying auth.0012_alter_user_first_name_max_length... OK
+  Applying db.0001_initial... OK
+  Applying admin.0001_initial... OK
+  Applying admin.0002_logentry_remove_auto_add... OK
+  Applying admin.0003_logentry_add_action_flag_choices... OK
+  Applying db.0002_attempt_reviewed_in... OK
+  Applying db.0003_review_integrity... OK
+  Applying db.0004_document_publication... OK
+  Applying db.0005_review_execution... OK
+  Applying db.0006_question_fingerprint... OK
+  Applying db.0007_online_and_attempts... OK
+  Applying db.0008_evaluation_evidence... OK
+  Applying db.0009_invitations_and_audit... OK
+  Applying sessions.0001_initial... OK
+=== admin precheck before admin (expected failure) ===
+CommandError: 未找到可用管理员。请先运行 python manage.py createsuperuser 创建管理员，并确认该账号启用、is_staff=True 且具有 db.add_user 权限；不要在未确认管理员可用前升级。
+ADMIN_PRECHECK_FAILED_AS_EXPECTED
+Superuser created successfully.
+=== admin precheck after admin ===
+可用管理员 1 个：admin_r8。
+预置完成：新增账号 5 个、班级 2 个；当前共 6 个账号、2 个班级。
+新建账号初始密码：R8Deploy!234（已有账号密码保持不变）
+教师 t01 → cls_01；学生 s01/s02 → cls_01；教师 t02 → cls_02；学生 s03 → cls_02。
+=== collected static checks ===
+e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447  /tmp/r8-deploy/staticfiles/vendor/htmx/htmx.min.js
+private_documents_in_static=0
+=== create interrupted build executions at four stages ===
+created_running_jobs 4
+2026-12-30 00:46:44,591 INFO app.core.llm LLM 运行在 Mock 模式（LLM_MODE=mock）
+2026-12-30 00:46:44,591 INFO __main__ 建库 Worker 启动：db=/tmp/r8-deploy/data/db.sqlite3 并发=6 轮询间隔=1.5s
+2026-12-30 00:46:44,601 WARNING __main__ 检测到 4 个遗留处理中任务，已标记为 interrupted
+2026-12-30 00:46:44,603 INFO __main__ 队列暂无待处理建库任务，本次退出。
+jobs [('job_authoring', 'interrupted', 'interrupted'), ('job_committing', 'interrupted', 'interrupted'), ('job_extracting', 'interrupted', 'interrupted'), ('job_parsing', 'interrupted', 'interrupted')]
+executions [('run_authoring', 'interrupted', 'interrupted'), ('run_committing', 'interrupted', 'interrupted'), ('run_extracting', 'interrupted', 'interrupted'), ('run_parsing', 'interrupted', 'interrupted')]
+sentinel /tmp/r8-deploy/data/uploads/deploy-sentinel.txt
+=== generate local TLS certificate and start gunicorn ===
+curl: (7) Failed to connect to 127.0.0.1 port 39599 after 0 ms: Couldn't connect to server
+gunicorn_pid=28559 port=39599
+--- login page over HTTPS ---
+HTTP/1.1 200 OK
+Set-Cookie: csrftoken=<redacted>; expires=Tue, 28 Dec 2027 16:46:45 GMT; Max-Age=31449600; Path=/; SameSite=Lax; Secure
+csrf_token_found=yes
+--- teacher login and redirect ---
+HTTP/1.1 302 Found
+teacher_final_status=200
+1
+teacher_cross_class_status=404
+--- student login and role boundary ---
+student_teacher_page_status=403
+--- static is not served by gunicorn; Caddy handles it ---
+gunicorn_static_status=404
+--- privacy check ---
+gunicorn_private_static_status=404
+private_sentinel_exists=yes
+--- gunicorn workers ---
+[2026-12-30 00:46:45 +0800] [28559] [INFO] Listening at: https://127.0.0.1:39599 (28559)
+[2026-12-30 00:46:45 +0800] [28563] [INFO] Booting worker with pid: 28563
+[2026-12-30 00:46:45 +0800] [28564] [INFO] Booting worker with pid: 28564
+[2026-12-30 00:46:45 +0800] [28565] [INFO] Booting worker with pid: 28565
+=== isolated backup and restore ===
+backup_integrity [('ok',)]
+backup_foreign_keys []
+backup_sha256 743453dccade31005c3493c3cfdb1759065ae23da81a5f43cb36cb7b9b50256b
+restore_root /tmp/r8-deploy/restore
+总计 696
+-rw-rw-r-- 1 robot robot 704512 12月 30 00:46 db.sqlite3
+drwxrwxr-x 2 robot robot   4096 12月 30 00:46 traces
+drwxrwxr-x 2 robot robot   4096 12月 30 00:46 uploads
+System check identified no issues (0 silenced).
+可用管理员 1 个：admin_r8。
+restored_jobs [('job_authoring', 'interrupted'), ('job_committing', 'interrupted'), ('job_extracting', 'interrupted'), ('job_parsing', 'interrupted')]
+restored_users [('admin_r8', 'student', True), ('s01', 'student', False), ('s02', 'student', False), ('s03', 'student', False), ('t01', 'teacher', False), ('t02', 'teacher', False)]
+restored_documents [('doc_deploy', 'deploy.pdf')]
+restored_sentinel private upload sentinel
+restored_integrity [('ok',)]
+restored_foreign_keys []
+=== static systemd unit file check (informational) ===
+gunicorn.service: Command /srv/courseware/venv/bin/gunicorn is not executable: 没有那个文件或目录
+courseware-worker.service: Command /srv/courseware/venv/bin/python is not executable: 没有那个文件或目录
+courseware-online.service: Command /srv/courseware/venv/bin/python is not executable: 没有那个文件或目录
+=== DONE ===

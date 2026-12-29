@@ -1,6 +1,7 @@
 import pytest
 from django.core.management import call_command
-from app.db.models import Classroom, Course, User
+from django.test import Client
+from app.db.models import ClassInvitation, Classroom, Course, User
 
 pytestmark = pytest.mark.django_db
 NEW = "/teacher/classes/new/"
@@ -25,7 +26,15 @@ def test_class_lifecycle(teacher):
     assert teacher.get("/teacher/register/").context["form"].initial["classroom"] == cls.pk
     teacher.post(url, {"action": "rename", "name": "新班名"})
     for _ in range(2):
-        teacher.post(url, {"action": "add", "username": "s01"})
+        teacher.post(url, {"action": "invite", "username": "s01"})
+    invitation = ClassInvitation.objects.get(classroom=cls, student_id="s01")
+    assert invitation.status == "pending"
+    assert cls.students.count() == 0
+    student = Client()
+    student.force_login(User.objects.get(pk="s01"))
+    assert student.post(
+        f"/student/invitations/{invitation.pk}/accept/"
+    ).status_code == 302
     assert cls.students.count() == 1
     assert teacher.get("/teacher/").context["totals"]["students"] == 2
     assert "新班名" in teacher.get(url).content.decode()
@@ -42,6 +51,7 @@ def test_class_boundaries(teacher):
     assert teacher.post(MANAGE, {"action": "remove", "student_id": "s03"}).status_code == 404
     teacher.post(MANAGE, {"action": "add", "username": "t02"})
     assert not User.objects.get(pk="t02").enrolled_classes.exists()
+    assert not ClassInvitation.objects.filter(student_id="t02").exists()
     course = Course.objects.create(name="不可选")
     assert teacher.post(NEW, {"name": "越权", "course": course.pk}).context["form"].errors
     teacher.force_login(User.objects.get(pk="s01"))

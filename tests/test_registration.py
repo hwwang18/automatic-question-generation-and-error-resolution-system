@@ -1,4 +1,5 @@
 import pytest
+from django.contrib.auth.models import Permission
 from django.core.management import call_command
 
 from app.db.models import User
@@ -40,8 +41,16 @@ def test_student_scope_and_validation(client):
     assert client.login(username=u.username, password=DATA["password1"])
 
 
-def test_new_teacher_can_enroll_student(client):
-    client.force_login(User.objects.get(username="t01"))
+def test_admin_creates_teacher_who_can_enroll_student(client):
+    admin = User.objects.create_user(
+        username="admin", password=DATA["password1"], role="student", is_staff=True
+    )
+    admin.user_permissions.add(
+        Permission.objects.get(
+            codename="add_user", content_type__app_label="db", content_type__model="user"
+        )
+    )
+    client.force_login(admin)
     r = client.post(URL + "teacher/", dict(DATA, course_name="代数", class_name="一班"))
     assert r.status_code == 302
     u = User.objects.get(username="newuser")

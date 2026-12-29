@@ -85,3 +85,75 @@ python -m pytest -o addopts= -p no:cacheprovider -s -q --tb=short tests/test_r4_
 ```
 
 该命令使用 Django 测试客户端、6 个 Web 线程、2 个在线消费者、30 名学生、15 秒模拟讲解延迟。记录 R4_LOAD 行的两项 P95、失败数、操作系统和 Python 版本。包含线程池排队时间。首页和判分各 10 个探针，最近秩 P95 即各自最大值。用例会在超过 1 秒或 500 毫秒时失败，请保留原始数据。另在隔离的实际服务栈核对 Gunicorn 进程数、数据库磁盘、HTTPS 与独立 Worker 的表现，记录 CPU、内存、队列等待及至少三轮结果。实机指标和真实 API 预算仍待确认。
+
+## R5 评测证据与执行批次
+
+db.0008 新增 BuildExecution 执行批次表和 Question.build_execution 关联，迁移只建表与字段，不回填旧批次，不改写历史题目、作答或事件。维护窗口内先暂停 Web、建库和在线 Worker，保留同版应用、数据库一致性备份、课件及必要 Trace，在隔离副本执行 `python manage.py migrate --noinput`、`python manage.py migrate --check` 和 `python manage.py check`，确认后再启动同版进程。旧任务没有执行批次记录时，评测会列为 legacy 并标记缺失字段，不虚构指标。
+
+每次建库认领在同一个事务创建执行批次，记录 run_id、模型调用与校验诊断、候选判定、失败阶段及发布结果；停用课件会将在途执行标为 cancelled，Worker 意外中断标为 interrupted。失败/成功重试均保留独立批次。评测命令只读，建议核验时使用授权副本或只读备份，不要把正式数据库路径交给 pytest。示例：
+
+```sh
+python manage.py evaluate_course --class-id cls_01 --accounts s01 \
+  --start 2026-01-01T00:00:00+08:00 --cutoff 2026-01-31T23:59:59+08:00 \
+  --no-history-declared
+python manage.py evaluate_course --job-id <job_id> --trace-dir /srv/courseware/data/trace
+python manage.py evaluate_course --run-id <run_id> --trace-dir /srv/courseware/data/trace
+```
+
+建库输出中的 `build.executions` 按执行批次列出引文四档与可用率、首次通过/重出恢复/最终有效、Trace 请求与网络重试数及缺失字段；`summary.executions` 只按 succeeded/failed 计终态分母，cancelled 单列并排除，interrupted 与未知状态不入分母。Trace 汇总只保留运行标识、模块与校验状态等元数据，不输出凭据或完整模型输入输出。事件回放按服务端自增 ID 单遍扫描，同一时间戳缺少主键时标为未知，不凭时间猜测顺序。
+
+## R6 账号权限、邀请与本地 HTMX
+
+db.0009 只新增 ClassInvitation 与 ManagementAudit 两张表，不改写既有账号、角色、权限、班级或成员关系。维护窗口内暂停 Web、建库和在线 Worker，备份同版应用与数据库。升级前先运行 `python manage.py check_admin_access`，确认至少有一名启用中的 staff 管理员具备 `db.add_user`（超级用户也满足）；若命令报错，先用 `python manage.py createsuperuser` 在维护窗口内建立管理员并重新检查，禁止无管理员时升级。执行 `migrate --noinput`、`migrate --check`、`check` 后再运行一次预检。该检查只输出账号名和数量，不输出密码、邮箱或学习记录。
+
+权限矩阵按 D2 实施：只有启用中的 staff 且具 `db.add_user` 的授权管理员可在教师注册页创建教师；新教师不继承 staff、超级用户、用户权限或组。普通教师只能管理本人负责的班级、在本班创建新学生、邀请或移出本班学生。已有账号不能由教师直接加入班级：教师发送邀请后，学生必须登录并在“我的班级”页面确认，才产生成员关系；拒绝、撤回和移出均保留记录与学习历史。学生只能访问本人记录；管理员后台只开放账号与只读邀请/审计页面，不默认开放个人作答和错题明细。教师未新增直接修改错题的路由。管理员入口仍是 `/admin/`，授权管理员可在其中查看账号授权和管理审计；审计记录只读。
+
+浏览器端 HTMX 已固定为 2.0.4 本地资源（`app/ui/static/vendor/htmx/htmx.min.js`），从 npm 的 htmx.org 2.0.4 发布包提取并核对 SHA-256、SRI 与 0BSD 许可证，来源和校验值见 `PROVENANCE.json`。部署时执行 `python manage.py collectstatic --noinput`，由现有 Caddy 的 `/static/*` 提供，页面不再请求 unpkg。表单均保留普通 POST 的 method/action，禁用浏览器脚本后仍可提交；这只是解除浏览器对公网 CDN 的依赖，不表示模型调用可离线。升级后应检查本地脚本可访问、教师建库轮询、学生答题局部刷新，以及禁用脚本时普通表单提交；再核验上传原件不可经静态路径访问。
+
+## R8 本地验收、备份恢复与实机核验
+
+2026-12-30 已在隔离 Ubuntu 24.04 环境完成 R8 本地验收，见[测试报告 §19](../docs/测试报告.md#19-r8-验证记录)。本地结果包括真实 Firefox 禁用脚本/阻断公网 CDN 的浏览器走查、生产配置下 Gunicorn 3×2 线程与自签 TLS 启动、静态收集、管理员预检、四阶段 Worker 中断恢复、备份恢复，以及经用户单独授权的真实模型双格式建库与在线讲解/变式。以上不替代目标机的 Caddy、systemd、正式 HTTPS、服务器 P1-04/D5 复验和人工语义抽检。
+
+### 真实浏览器验收脚本
+
+脚本会创建独立的临时 SQLite、上传与 Trace 目录，使用 Mock 模式和本机 Firefox/geckodriver，不读取正式 `.env` 或数据库。它通过失效的 HTTP/HTTPS 代理阻断公网并放行 localhost，覆盖匿名跳转、禁用 JavaScript 的登录与普通 POST 作答、HTMX 轮询到终态停止、跨班 404 和同班学生历史隔离。
+
+```sh
+set -eu
+export FIREFOX_BINARY=/snap/firefox/current/usr/lib/firefox/firefox
+export GECKODRIVER_BINARY=/snap/firefox/current/usr/lib/firefox/geckodriver
+/srv/courseware/venv/bin/python /srv/courseware/repo/scripts/r8_browser_acceptance.py \
+  --artifacts-dir /tmp/r8-browser
+```
+
+若目标机的 Firefox/geckodriver 路径不同，修改上述两个环境变量。脚本只写临时目录和指定的产物目录；失败时保留 `server.log`、`geckodriver.log` 与 JSON 结果。真实浏览器仍需在目标机从第二台设备验证 HTTPS 证书、登录与上传流程。
+
+### 备份与恢复
+
+`deploy/setup_ubuntu.sh` 会创建 `/srv/courseware/backups`。维护窗口内先停止三类写入进程，保留同版应用版本，再执行一致性备份。以下命令使用与 systemd 服务相同的用户、工作目录和环境文件，不要在命令中打印 `.env`：
+
+```sh
+sudo systemctl stop gunicorn courseware-worker courseware-online
+stamp=$(date +%Y%m%d-%H%M%S)
+sudo systemd-run --quiet --wait --pipe --collect \
+  -p User=www-data -p Group=www-data -p WorkingDirectory=/srv/courseware/repo \
+  -p EnvironmentFile=/srv/courseware/.env \
+  /srv/courseware/venv/bin/python /srv/courseware/repo/scripts/backup_database.py \
+  /srv/courseware/data/db.sqlite3 /srv/courseware/backups/db-$stamp.sqlite3
+sudo tar -C /srv/courseware -czf /srv/courseware/backups/data-$stamp.tar.gz \
+  data/uploads data/traces
+```
+
+备份脚本使用 SQLite 在线备份接口，目标文件必须不存在；成功时输出 `integrity_check=ok`、空外键检查结果与 SHA-256，权限为 0600。备份后把数据库、`uploads`、`traces` 和同版应用保存到同一份归档记录中，并记录 `git rev-parse HEAD`（工作树需另记未提交状态）。
+
+恢复演练先复制到一个新的隔离目录，不要直接覆盖正式库：将备份数据库放为 `<restore>/db.sqlite3`，恢复同版的 `uploads`、`traces` 与应用内容，然后用同一 `.env` 的安全副本将 `DJANGO_DB_PATH`、`COURSEWARE_ROOT`、`TRACE_DIR` 指向 `<restore>`，执行 `manage.py check`、`manage.py migrate --check`、`manage.py check_admin_access` 与 `evaluate_course` 抽样复算。确认账号、课件、作答、Trace 和权限与备份前一致后，才恢复服务或切换正式路径。撤回原备份时使用匹配的同版应用；不要用 pytest 直接连接正式数据库。
+
+### 目标机仍需执行
+
+- 用实际 Caddy 配置验证 HTTPS 证书、`/static/*` 收集结果、上传原件不可经静态路径访问，并以 `https` 来源验证 Secure Cookie 与 CSRF。
+- 在 systemd 服务用户下执行迁移、预置、静态收集和 `check_admin_access`，验证 Gunicorn、建库 Worker 与在线 Worker 的启动/重启及日志。
+- 在真实浏览器从第二台设备完成登录、上传、教师轮询、学生无脚本表单与跨班/本人数据隔离。
+- 按[测试报告 §15](../docs/测试报告.md#15-r4-验证记录)记录服务器 P1-04 的 TC-P1-04-02 与 D5 数据；D5 未确认前不得标为通过或把本地 30 人试测当作生产容量。
+- 在获得明确授权后，用真实模型完成双格式样本与约 10 题人工语义抽检；保留 Token、重试、失败和估算成本，并在测试报告 §19 补充人工签认。
+
+R8 本地验收未提交、未上传，真实 API 密钥未写入仓库、文档、测试夹具或日志。
