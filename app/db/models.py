@@ -165,6 +165,8 @@ class Document(models.Model):
     course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="documents")
     file_type = models.CharField(max_length=8, choices=FileType.choices)
     version = models.PositiveIntegerField(default=1)
+    publication_enabled = models.BooleanField(default=True)
+    publication_version = models.PositiveIntegerField(default=0)
     original_name = models.CharField(max_length=255)
     stored_path = models.CharField(max_length=500)
     file_size = models.PositiveBigIntegerField(default=0)

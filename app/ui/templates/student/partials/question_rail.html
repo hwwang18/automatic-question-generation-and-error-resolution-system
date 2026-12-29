@@ -39,7 +39,7 @@
                data-state="todo"
                data-variant="1"
                href="{{ item.url }}"
-               title="{{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}">
+               title="{{ item.number }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}">
               ★ {{ item.number }}
             </a>
           {% endfor %}
@@ -67,7 +67,7 @@
             <li data-state="{{ item.state }}" data-variant="0" data-doc="{{ item.doc_id }}">
               <a class="q-tile q-tile--{{ item.state }} {% if item.is_current %}q-tile--current{% endif %}"
                  href="{{ item.url }}"
-                 title="{{ item.number }} · {{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}"
+                 title="第 {{ item.number }} 题{% if item.doc_name %} · {{ item.doc_name }}{% endif %}"
                  {% if item.is_current %}aria-current="page"{% endif %}>{{ item.number }}</a>
             </li>
           {% endfor %}
@@ -81,7 +81,7 @@
                  {% if item.is_current %}aria-current="page"{% endif %}>
                 <span class="rail-dot" aria-hidden="true">{% if item.state == 'correct' %}✓{% elif item.state == 'wrong' %}✗{% else %}{{ item.number }}{% endif %}</span>
                 <span class="rail-item__body">
-                  <span class="rail-item__title">{{ item.number }} · {{ item.kp_title }}</span>
+                  <span class="rail-item__title">第 {{ item.number }} 题</span>
                   <span class="rail-item__meta">{% if item.state == 'correct' %}已答对{% elif item.state == 'wrong' %}已答错{% else %}未做{% endif %}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}</span>
                 </span>
               </a>

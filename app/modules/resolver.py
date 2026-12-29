@@ -178,14 +178,17 @@ class DefaultReviewAndReportService:
             f"### 3. 本轮错因归纳\n{reasons}\n\n### 4. 当前已消解\n{resolved}\n\n"
             f"### 5. 下轮建议\n{intro}")
 
+    @transaction.atomic
     def build_class_report(self, *, class_id: str, policy: PolicyConfig | None = None) -> ClassReport:
         policy = policy or PolicyConfig()
         classroom = db.Classroom.objects.get(pk=class_id)
-        students = db.ClassMembership.objects.filter(classroom_id=class_id).count()
+        # 同一读事务内复用在班成员子查询，离班历史保留，重新入班后自然恢复。
+        members = classroom.memberships.values("student_id")
+        students = members.count()
         kps = {kp.pk: kp for kp in db.KnowledgePoint.objects.filter(classroom_id=class_id)}
-        items = list(db.WrongItem.objects.filter(classroom_id=class_id))
-        attempts = list(db.Attempt.objects.filter(classroom_id=class_id)
-                        .select_related("question__kp"))
+        items = list(db.WrongItem.objects.filter(classroom=classroom, student_id__in=members))
+        attempts = (db.Attempt.objects.filter(classroom=classroom, student_id__in=members)
+                    .select_related("question"))
         ranked = class_weakness(items,
             [SimpleNamespace(kp_id=a.question.kp_id, student_id=a.student_id,
                              q_id=a.question_id, answer=a.answer, is_correct=a.is_correct,
@@ -200,8 +203,7 @@ class DefaultReviewAndReportService:
                                                                         status="needs_review").count(),
                           "rejected": db.Question.objects.filter(kp__classroom_id=class_id,
                                                                     status="rejected").count(),
-                          "blocked": db.WrongItem.objects.filter(classroom_id=class_id,
-                                                                  state="BLOCKED").count()})
+                          "blocked": sum(item.state == "BLOCKED" for item in items)})
         return report
 
 

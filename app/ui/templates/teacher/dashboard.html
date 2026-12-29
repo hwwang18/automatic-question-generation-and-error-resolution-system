@@ -148,7 +148,7 @@
             <div class="class-card__head">
               <div>
                 <span class="xs muted">{{ card.cls.class_id }} · {{ card.cls.student_ids|length }} 位学生</span>
-                <h2 class="class-card__title"><a href="{% url 'teacher_courseware' card.cls.class_id %}">{{ card.cls.name }}</a></h2>
+                <h2 class="class-card__title"><a href="{% url 'teacher_manage_class' card.cls.class_id %}">{{ card.cls.name }}</a></h2>
               </div>
             </div>
             <div class="kpi-grid kpi-grid--compact">

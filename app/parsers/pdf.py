@@ -13,6 +13,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 import re
+import os
+import subprocess
+from io import BytesIO
 from statistics import median
 
 import pdfplumber
@@ -126,6 +129,19 @@ def _order_lines_with_columns(
     )
 
 
+def _ocr_page(page, binary: str) -> str:
+    """仅在部署显式启用时本地识别扫描页，限制像素和执行时间。"""
+    scale = min(3.0, 2600 / max(float(page.width), float(page.height), 1))
+    image = page.to_image(resolution=72 * scale).original
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    result = subprocess.run(
+        [binary, "stdin", "stdout", "-l", "chi_sim+eng"],
+        input=buf.getvalue(), capture_output=True, check=True, timeout=30,
+    )
+    return result.stdout.decode("utf-8", errors="replace").strip()
+
+
 def parse_pdf_blocks(
     file_path: str,
     document_id: str,
@@ -140,6 +156,8 @@ def parse_pdf_blocks(
     edge_text_counts: Counter[str] = Counter()
     all_sizes: list[float] = []
 
+    ocr_binary = os.getenv("COURSEWARE_OCR_BIN")
+    ocr_attempts = 0
     with pdfplumber.open(file_path) as pdf:
         total_pages = len(pdf.pages)
 
@@ -156,6 +174,22 @@ def parse_pdf_blocks(
 
             if char_count < 10:
                 if page.images:
+                    if ocr_binary and ocr_attempts < 30:
+                        ocr_attempts += 1
+                        try:
+                            text = _ocr_page(page, ocr_binary)
+                        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                            warnings.append(f"第{page_idx}页 OCR 失败：{type(exc).__name__}")
+                        else:
+                            norm, mapping = normalize_with_map(text)
+                            if len(norm) >= 10:
+                                blocks.append(ParsedBlock(
+                                    document_id=document_id, page=page_idx,
+                                    block_id=f"p{page_idx}-b1", section_path=f"Page {page_idx}",
+                                    raw_text=text, norm_text=norm, index_map=mapping,
+                                ))
+                                warnings.append(f"第{page_idx}页使用 OCR，公式与符号需人工核对")
+                                continue
                     needs_ocr_pages.append(page_idx)
                 else:
                     skipped_pages.append(page_idx)
@@ -286,4 +320,5 @@ def parse_pdf_blocks(
         needs_ocr_pages=sorted(set(needs_ocr_pages)),
         warnings=warnings,
     )
+    blocks.sort(key=lambda block: block.page)
     return blocks, report

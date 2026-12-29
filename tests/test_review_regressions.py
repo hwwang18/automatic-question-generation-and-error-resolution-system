@@ -96,7 +96,12 @@ def test_retest_and_followup(course, correct_retest):
     prior = "start"
     for i, kind in enumerate(["recovery", "practice", "practice", "review"], 1):
         llm.responses["A2"] = {"question": question_payload(stem=f"情境{i}应如何分析？", quote="训练与验证")}
-        v = follow(prior).next_variant
+        if kind in ("recovery", "review"):
+            assert follow(prior).next_variant is None
+            intent = "recover" if kind == "recovery" else "retest"
+            v = svc.complete_followup(**scope, attempt_id=prior, intent=intent).next_variant
+        else:
+            v = follow(prior).next_variant
         assignment = db.VariantAssignment.objects.get(question_id=v.q_id)
         assert assignment.kind == kind
         prior = f"submit{i}"
@@ -112,7 +117,7 @@ def test_retest_and_followup(course, correct_retest):
     assert plan.rounds[2 if correct_retest else 0].count > 0
     llm.responses["A2"] = {"question": question_payload(stem="第五次新情境？", quote="训练与验证")}
     v = svc.complete_followup(**scope, attempt_id="submit3" if correct_retest else prior,
-                              revisit=correct_retest).next_variant
+                              intent="revisit" if correct_retest else "retest").next_variant
     assert v and db.VariantAssignment.objects.get(pk=v.variant_assignment_id).kind == "review"
     again = svc.handle_submission(**scope, attempt_id="check5", q_id=v.q_id,
         selected_option="A", variant_assignment_id=v.variant_assignment_id, latency_s=1)

@@ -351,8 +351,10 @@ def test_centered_login_and_courseware_grouped_student_entries(wb):
         assert resp.status_code == 200
         body = resp.content.decode()
         assert "按课件开始练习" in body
-        assert "第1章_过拟合.pdf" in body
-        assert "第2章_正则化.pptx" in body
+        # 练习入口保留两个可区分课件，可能暗示答案的原名仅在本人已答历史展示。
+        assert "课件 01" in body and "课件 02" in body
+        assert "第1章_过拟合.pdf" not in body
+        assert "第2章_正则化.pptx" not in body
         # 第2章有未做题 q_wb_2 -> 单一入口直达该课件首道未做题且附带 ?doc=doc_wb_2
         assert '/student/classes/cls_01/questions/q_wb_2/?doc=doc_wb_2' in body
         # 第1章原题已答完 -> 指向该课件已做记录
@@ -384,7 +386,7 @@ def test_student_navigation_rail_switching_and_no_leakage(wb):
     assert q_resp.status_code == 200
     qb = q_resp.content.decode()
     assert "应做题目清单" in qb
-    assert "过拟合变式练习" not in qb  # 答题卡不暴露未做题干，仅显示编号/知识点/状态
+    assert "过拟合变式练习" not in qb  # 答题卡不暴露未做题干，仅显示编号/状态
     assert "q_wb_1_v" in qb  # 可点击切换到变式
     assert "L2正则化" in qb
     assert "SECRET_QUOTE_DOC2" not in qb

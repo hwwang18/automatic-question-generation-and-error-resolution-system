@@ -34,3 +34,25 @@
 
 - **建库报 `unable to open database file`**：SQLite 在无法及时创建临时文件时也会返回同一报错。项目已在 `app/db/signals.py` 默认开启 `PRAGMA temp_store=MEMORY;`，并将文件库 Worker 互斥锁 `.course-build-*.lock` 放在 `DJANGO_DB_PATH` 同目录（可用 `BUILD_WORKER_LOCK_DIR` 覆盖）；常规上传缓冲上限为 16 MB（`DJANGO_UPLOAD_MAX_MEMORY_BYTES` 可配），减少对系统 `TEMP` 目录的依赖。
 - 若本机上传大于 16 MB 的超大课件仍卡顿，请检查并清理系统 `TEMP` 目录（如 `AppData\Local\Temp`），或在终端中将 `TEMP`、`TMP` 指向高速空闲目录。
+
+## 从工作树制作交付候选（R0）
+
+在源仓库根目录运行以下命令。导出程序逐项读取经审核的工作树文件，包含尚未提交的文件。缺件、摘要变化、重复目标或符号链接会中止导出。清单和导出工具留在源仓库，输出目录只含应用、配置、部署模板、依赖声明及测试。不要以 HEAD 归档或整个工作目录替代。
+
+```bash
+set -eu
+manifest="$PWD/deploy/candidate.sha256"
+candidate=$(python3 scripts/export_candidate.py)
+(cd "$candidate" && sha256sum -c "$manifest")
+echo "$candidate"
+```
+
+仅将未运行过的干净副本用于交付。另导出一份做验证，在空虚拟环境安装 requirements.txt，清空继承环境并指定 LLM_MODE=mock，在副本中运行 manage.py check、migrate --noinput、makemigrations --check --dry-run 和 python -m pytest。禁止带入 .env、真实数据或上传测试后的副本。部署时将已验证的同版干净内容放到步骤 1 的 repo 目录。
+
+改版时先对照 git status --short 和清单，逐一审查新增、修改及移除的路径和内容，特别检查配置占位符和测试夹具。对批准的文件用 sha256sum 生成或替换对应行，再复验。清单是受信输入，摘要只核对内容一致性。禁止递归收录工作区、课件、运行库、账号、密钥或 Trace。示例生成工具及其额外依赖不在应用交付范围。
+
+## R1 升级说明
+
+本版增加 db.0004_document_publication。维护窗口内先暂停 Web 和建库 Worker 写入，保留配套旧代码、数据库一致性备份、课件和必要 Trace。按上方部署环境执行 migrate --noinput、migrate --check 和 check，确认后再启动同版进程。回滚使用匹配的备份和代码，旧版不识别停用开关。迁移默认允许原有课件投放，保留每道题原审核状态。既往批量撤题不会被推断成持续停用。
+
+“停用题目”只撤回当时开放的题目。“停用课件”持续阻止该版本投放，撤销未消费分配并中断排队或运行中的建库任务。重新启用后，原本开放的普通题可再次访问，退回题和旧分配不恢复。中断任务按原有重试次数限制手动重试。已打开的旧作答页须刷新。

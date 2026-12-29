@@ -51,7 +51,10 @@
   {% if job.diagnostics.failure %}<p class="xs muted" style="margin:8px 0 0">失败阶段：<strong>{{ job.diagnostics.failure.stage }}</strong></p>{% endif %}
   {% for warning in job.diagnostics.parse.warnings %}<p class="xs muted" style="margin:6px 0 0">解析提示：{{ warning }}</p>{% endfor %}
 
-  {% if should_poll %}
+  {% if publication_disabled %}
+    <p class="alert alert--info">课件已停用，暂不投放题目。请在课件列表重新启用后再重试。</p>
+    <a class="button button--secondary" href="{% url 'teacher_courseware' classroom.class_id %}">返回课件列表</a>
+  {% elif should_poll %}
     <p class="xs muted" style="margin:12px 0 0">后台正在处理课件与出题，进度将随阶段单调推进（每 2 秒自动刷新）……</p>
   {% elif job.status == "succeeded" %}
     <p style="margin:14px 0 12px">建库完成：抽取知识点 <strong>{{ job.kp_count }}</strong> 个，已开放题目 <strong>{{ job.active_question_count }}</strong> 道，待复核 <strong>{{ job.needs_review_count }}</strong> 道。</p>

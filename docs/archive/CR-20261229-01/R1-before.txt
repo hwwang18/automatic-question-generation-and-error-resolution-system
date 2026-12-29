@@ -1,0 +1,42 @@
+visibility
+FAILED tests/test_student_visibility.py::test_q07_preserves_option_without_repeating_hint
+FAILED tests/test_student_visibility.py::test_partial_keeps_number_and_state_without_title
+FAILED tests/test_student_visibility.py::test_unanswered_metadata_hidden_in_raw_html_and_filters
+FAILED tests/test_student_visibility.py::test_variant_hides_source_and_answer_in_page_and_partial
+FAILED tests/test_student_visibility.py::test_submission_restores_personal_feedback_only
+FAILED tests/test_student_visibility.py::test_same_kp_answered_sibling_does_not_label_next_question
+6 failed in 1.47s
+report
+FAILED tests/test_class_report_membership.py::test_01_two_departures_do_not_inflate_rates
+FAILED tests/test_class_report_membership.py::test_02_only_wrong_student_leaves
+FAILED tests/test_class_report_membership.py::test_03_empty_class_keeps_bank_quality
+FAILED tests/test_class_report_membership.py::test_04_departed_stubborn_history
+FAILED tests/test_class_report_membership.py::test_05_departed_blocked_history
+FAILED tests/test_class_report_membership.py::test_06_wrong_option_ranking_excludes_departures
+FAILED tests/test_class_report_membership.py::test_07_rejoining_restores_history_once
+7 failed, 1 passed in 0.49s
+scheduling
+FAILED tests/test_variant_scheduling.py::test_04_third_miss_explains_without_fourth_question
+FAILED tests/test_variant_scheduling.py::test_05_stubborn_only_explicit_retest
+FAILED tests/test_variant_scheduling.py::test_06_failed_retest_does_not_chain
+FAILED tests/test_variant_scheduling.py::test_07_correct_retest_resolves - as...
+FAILED tests/test_variant_scheduling.py::test_08_blocked_requires_recovery_and_shares_budget
+5 failed, 3 passed in 0.91s
+main
+FAILED tests/test_publication_lifecycle.py::test_disabled_continuation - asse...
+FAILED tests/test_publication_lifecycle.py::test_late_variant[False] - assert...
+FAILED tests/test_publication_lifecycle.py::test_late_variant[True] - assert ...
+FAILED tests/test_publication_lifecycle.py::test_revoke - assert 404 == 302
+FAILED tests/test_publication_lifecycle.py::test_old_page - assert 404 == 302
+FAILED tests/test_publication_lifecycle.py::test_keep_history - assert 404 ==...
+FAILED tests/test_publication_lifecycle.py::test_resume_keeps_rejection - ass...
+FAILED tests/test_publication_lifecycle.py::test_build_token_and_scope - asse...
+8 failed, 1 passed in 8.17s
+extra-red
+FAILED tests/test_publication_lifecycle.py::test_stop_during_repair_blocks_further_model_calls
+FAILED tests/test_publication_lifecycle.py::test_stopped_followup_explains_reason
+FAILED tests/test_publication_lifecycle.py::test_bulk_withdrawal_does_not_disable_document
+3 failed, 1 passed, 9 deselected in 3.81s
+net-red
+FAILED tests/test_publication_lifecycle.py::test_no_network_retry_after_stop
+1 failed, 13 deselected in 1.39s

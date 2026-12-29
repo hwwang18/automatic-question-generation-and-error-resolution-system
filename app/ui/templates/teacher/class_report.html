@@ -19,7 +19,7 @@
     <div>
       <span class="eyebrow">CLASS INSIGHTS</span>
       <h1>班级聚合报告</h1>
-      <p class="page-header__desc">{{ classroom.name }} · 仅展示班级聚合教学信号（不含学生个人作答明细）· 生成于 {{ report.generated_at|date:"Y-m-d H:i" }}</p>
+      <p class="page-header__desc">{{ classroom.name }} · 仅统计当前在班学生的学习记录（不含学生个人作答明细）· 生成于 {{ report.generated_at|date:"Y-m-d H:i" }}</p>
     </div>
   </div>
 
@@ -84,7 +84,7 @@
             {% if item.unresolved_rate is not None %}
               <div class="ratio-cell">
                 <div class="ratio-bar"><div class="ratio-bar__fill" style="width:{% widthratio item.unresolved_rate 1 100 %}%"></div></div>
-                <span>{% widthratio item.unresolved_rate 1 100 %}%</span>
+                <span>{{ item.unresolved_count }}/{{ report.students }} · {% widthratio item.unresolved_rate 1 100 %}%</span>
               </div>
             {% else %}<span class="muted">未评测</span>{% endif %}
           </td>
@@ -92,7 +92,7 @@
             {% if item.stubborn_rate is not None %}
               <div class="ratio-cell">
                 <div class="ratio-bar"><div class="ratio-bar__fill ratio-bar__fill--danger" style="width:{% widthratio item.stubborn_rate 1 100 %}%"></div></div>
-                <span>{% widthratio item.stubborn_rate 1 100 %}%</span>
+                <span>{{ item.stubborn_count }}/{{ report.students }} · {% widthratio item.stubborn_rate 1 100 %}%</span>
               </div>
             {% else %}<span class="muted">未评测</span>{% endif %}
           </td>
@@ -102,6 +102,7 @@
               <code class="id-chip" title="{{ item.top_wrong_question }}">{{ item.top_wrong_question|short_id:12 }}</code>
             {% endif %}
             <strong>{{ item.top_wrong_option|default:"—" }}</strong>
+            {% if item.top_wrong_count %}（{{ item.top_wrong_count }} 次）{% endif %}
           </td>
           <td class="small tabular">{{ item.pages|join:", " }}</td>
         </tr>

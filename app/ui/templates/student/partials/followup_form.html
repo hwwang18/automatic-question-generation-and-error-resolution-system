@@ -4,5 +4,12 @@
       hx-trigger="load" hx-target="this" hx-swap="outerHTML"{% endif %}>
   {% csrf_token %}
   {% if revisit %}<input type="hidden" name="revisit" value="1">{% endif %}
-  <button type="submit">查看讲解与下一道变式</button>
+  {% if intent %}<input type="hidden" name="intent" value="{{ intent }}">{% endif %}
+  <button type="submit">
+    {% if intent == "retest" %}查看讲解并再次测验
+    {% elif intent == "recover" %}查看讲解并恢复练习
+    {% elif revisit %}查看讲解并回访
+    {% elif result.wrong_item.state == "STUBBORN" or result.wrong_item.state == "BLOCKED" %}查看讲解
+    {% else %}查看讲解与下一道变式{% endif %}
+  </button>
 </form>

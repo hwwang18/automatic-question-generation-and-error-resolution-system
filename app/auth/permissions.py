@@ -24,6 +24,7 @@ from app.core.schemas import Classroom, Question, Role, UserAccount
 from app.db.models import ClassMembership, Classroom as ClassroomModel
 from app.db.models import Question as QuestionModel
 from app.db.models import User as UserModel
+from app.services.publication import published_questions
 
 
 class NotAuthenticated(Exception):
@@ -86,12 +87,8 @@ class DjangoAuthService:
         account = self.assert_role(user, "student")
         self.get_authorized_class(account, class_id)
         question = (
-            QuestionModel.objects.select_related("kp")
-            .filter(
-                pk=q_id,
-                kp__classroom=class_id,
-                status="active",
-            )
+            published_questions(class_id).select_related("kp")
+            .filter(pk=q_id)
             .first()
         )
         if question is None:

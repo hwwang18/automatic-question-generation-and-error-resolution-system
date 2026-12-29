@@ -17,9 +17,12 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from app.auth.permissions import auth_service, current_account, student_required
 from app.core.fsm import InvalidTransition
 from app.core.llm import LLMError, MockLLM, build_llm_client
-from app.core.orchestrator import submission_orchestrator, open_assignments, session_count
+from app.core.orchestrator import (
+    CONTINUE_INTENT, submission_orchestrator, open_assignments, session_count,
+)
 from app.core.schemas import StudentQuestionView, PolicyConfig
 from app.db import models as db
+from app.services.publication import disabled_ids, published_questions, version
 from app.modules.resolver import review_service, ReviewConflict
 
 _WRONG_STATE_LABELS = {
@@ -57,11 +60,12 @@ def _build_student_question_rail(
     student_id: str, class_id: str, current_q_id: str | None = None
 ) -> dict:
     """组装学生答题卡（严格安全投影：不含答案、错因、引文与原文摘录）。"""
-    doc_names = _doc_name_map(class_id)
+    # 课件原名可能包含答案；以班内上传顺序编号，跨入口及局部刷新保持一致。
+    doc_ids = (db.Document.objects.filter(classroom_id=class_id)
+               .order_by("created_at", "pk").values_list("pk", flat=True))
+    doc_names = {did: f"课件 {index:02d}" for index, did in enumerate(doc_ids, 1)}
     base_questions = list(
-        db.Question.objects.filter(
-            kp__classroom_id=class_id, status="active", variant_of__isnull=True
-        )
+        published_questions(class_id).filter(variant_of__isnull=True)
         .select_related("kp")
         .order_by("kp_id", "q_id")
     )
@@ -105,7 +109,6 @@ def _build_student_question_rail(
         items.append({
             "number": f"变{variant_todo_count}",
             "q_id": vq.q_id,
-            "kp_title": vq.kp.title,
             "doc_id": doc_id,
             "doc_name": doc_names.get(doc_id, ""),
             "state": "todo",
@@ -134,7 +137,6 @@ def _build_student_question_rail(
         items.append({
             "number": f"{idx:02d}",
             "q_id": q.q_id,
-            "kp_title": q.kp.title,
             "doc_id": doc_id,
             "doc_name": doc_names.get(doc_id, ""),
             "state": state,
@@ -144,7 +146,7 @@ def _build_student_question_rail(
         })
 
     rail_docs = [
-        {"doc_id": did, "doc_name": doc_names.get(did, did), "count": cnt}
+        {"doc_id": did, "doc_name": doc_names.get(did, "其他课程题目"), "count": cnt}
         for did, cnt in doc_counts.items()
     ]
     base_total = len(base_questions)
@@ -185,8 +187,11 @@ def _build_student_question_rail(
 
 def _build_courseware_practice_groups(class_id: str, rail: dict) -> list[dict]:
     """按课件聚合练习入口：每个课件仅提供 1 个直达其首道未做题的主入口（严禁泄露题干/答案/引文）。"""
-    docs = list(db.Document.objects.filter(classroom_id=class_id).order_by("-created_at"))
+    docs = list(db.Document.objects.filter(
+        classroom_id=class_id, publication_enabled=True
+    ).order_by("-created_at"))
     doc_map = {d.document_id: d for d in docs}
+    labels = {d["doc_id"]: d["doc_name"] for d in rail["rail_docs"]}
     order_ids: list[str] = []
     buckets: dict[str, dict] = {}
 
@@ -196,7 +201,7 @@ def _build_courseware_practice_groups(class_id: str, rail: dict) -> list[dict]:
             doc = doc_map.get(doc_id)
             buckets[doc_id] = {
                 "doc_id": doc_id,
-                "doc_name": doc.original_name if doc else "其他课程题目",
+                "doc_name": labels.get(doc_id, "其他课程题目"),
                 "file_type": doc.file_type if doc else "",
                 "page_count": doc.page_count if doc else 0,
                 "version": doc.version if doc else 0,
@@ -375,12 +380,10 @@ def practice(request, class_id):
     classroom = auth_service.get_authorized_class(account, class_id)
     if session_count(account.user_id, class_id) >= PolicyConfig().session_max_questions:
         return redirect("student_review", class_id=class_id)
-    question = db.Question.objects.filter(kp__classroom_id=class_id,
-        status="active", variant_of__isnull=True).exclude(
-            attempts__student_id=account.user_id).order_by("q_id").first()
+    available = published_questions(class_id).filter(variant_of__isnull=True)
+    question = available.exclude(attempts__student_id=account.user_id).order_by("q_id").first()
     if question is None:
-        has_questions = db.Question.objects.filter(kp__classroom_id=class_id,
-            status="active", variant_of__isnull=True).exists()
+        has_questions = available.exists()
         rail = _build_student_question_rail(account.user_id, class_id)
         return render(request, "student/practice.html", {
             "classroom": classroom,
@@ -398,6 +401,9 @@ def question(request, class_id, q_id):
     account = current_account(request)
     classroom = auth_service.get_authorized_class(account, class_id)
     full = auth_service.assert_student_question_access(account, class_id, q_id)
+    publication_version = version(full.evidence.document_id)
+    if publication_version is None:
+        raise Http404("课件已停用")
     if not full.evidence.is_student_ready:
         raise Http404("题目出处尚未核实")
     assignment_id = None
@@ -411,21 +417,17 @@ def question(request, class_id, q_id):
     if session_count(account.user_id, class_id) >= PolicyConfig().session_max_questions:
         return redirect("student_review", class_id=class_id)
     safe = StudentQuestionView.from_question(full, assignment_id)
-    q_row = db.Question.objects.select_related("kp").filter(pk=q_id).first()
-    doc_names = _doc_name_map(class_id)
-    current_kp_title = q_row.kp.title if q_row else ""
-    current_doc_name = (
-        doc_names.get(_resolve_doc_id(q_row.kp, q_row.evidence), "") if q_row else ""
-    )
     rail = _build_student_question_rail(account.user_id, class_id, current_q_id=q_id)
     return render(request, "student/practice.html", {
         "classroom": classroom,
         "question": safe,
+        "publication_version": publication_version,
         "attempt_id": uuid.uuid4().hex,
         "rail": rail,
         "active_doc_filter": request.GET.get("doc", "").strip(),
-        "current_kp_title": current_kp_title,
-        "current_doc_name": current_doc_name,
+        "current_doc_name": next(
+            (item["doc_name"] for item in rail["items"] if item["is_current"]), ""
+        ),
         "done": session_count(account.user_id, class_id),
         "limit": PolicyConfig().session_max_questions,
     })
@@ -440,6 +442,10 @@ def submit(request, class_id, q_id):
     attempt_id = request.POST.get("attempt_id", "")
     assignment_id = request.POST.get("variant_assignment_id") or None
     try:
+        publication_version = int(request.POST.get("publication_version", "0"))
+    except ValueError:
+        return HttpResponseBadRequest("投放版本无效")
+    try:
         latency = float(request.POST.get("latency_s", "0"))
     except ValueError:
         return HttpResponseBadRequest("作答时间无效")
@@ -449,7 +455,8 @@ def submit(request, class_id, q_id):
         response = submission_orchestrator.handle_submission(
             attempt_id=attempt_id, student_id=account.user_id,
             class_id=class_id, q_id=q_id, selected_option=selected,
-            latency_s=latency, variant_assignment_id=assignment_id)
+            latency_s=latency, variant_assignment_id=assignment_id,
+            publication_version=publication_version)
     except (InvalidTransition, ValueError) as exc:
         return HttpResponse(str(exc), status=409)
     context = {"result": response, "class_id": class_id,
@@ -464,16 +471,22 @@ def submit(request, class_id, q_id):
 def followup(request, class_id, attempt_id):
     account = current_account(request)
     auth_service.get_authorized_class(account, class_id)
-    if not db.Attempt.objects.filter(pk=attempt_id, student_id=account.user_id,
-                                     classroom_id=class_id).exists():
+    attempt = db.Attempt.objects.select_related("question").filter(
+        pk=attempt_id, student_id=account.user_id, classroom_id=class_id
+    ).first()
+    if attempt is None:
         raise Http404("作答不存在或无权访问")
+    if version(attempt.question.evidence.get("document_id")) is None:
+        return HttpResponse("课件已停用，历史作答仍可查看。")
     if request.method == "GET":
         return render(request, "student/followup_start.html",
                       {"class_id": class_id, "attempt_id": attempt_id,
-             "revisit": request.GET.get("revisit") == "1"})
+                       "intent": request.GET.get("intent", "auto"),
+                       "revisit": request.GET.get("revisit") == "1"})
     response = submission_orchestrator.complete_followup(
         attempt_id=attempt_id, student_id=account.user_id, class_id=class_id,
-        revisit=request.POST.get("revisit") == "1")
+        revisit=request.POST.get("revisit") == "1",
+        intent=request.POST.get("intent", "auto"))
     template = ("student/partials/followup.html" if request.headers.get("HX-Request") == "true"
                 else "student/followup.html")
     return render(request, template, {"result": response, "class_id": class_id})
@@ -485,9 +498,6 @@ def history(request, class_id):
     """已做题目记录页：仅展示当前学生本人已提交的作答（含正确答案、解析与课件引文）。"""
     account = current_account(request)
     classroom = auth_service.get_authorized_class(account, class_id)
-    doc_names = _doc_name_map(class_id)
-    docs = list(db.Document.objects.filter(classroom_id=class_id).order_by("-created_at"))
-    kps = list(db.KnowledgePoint.objects.filter(classroom_id=class_id).order_by("kp_id"))
     wrong_by_kp = {
         w.kp_id: w
         for w in db.WrongItem.objects.filter(student_id=account.user_id, classroom_id=class_id)
@@ -499,6 +509,15 @@ def history(request, class_id):
         .prefetch_related("question__options")
         .order_by("-created_at", "-pk")
     )
+
+    # 筛选器只能列出本人历史已有的知识点和课件，避免空历史也暴露整班标题。
+    answered_kps = {a.question.kp_id: a.question.kp for a in attempts}
+    kps = [answered_kps[key] for key in sorted(answered_kps)]
+    answered_docs = {_resolve_doc_id(a.question.kp, a.question.evidence) for a in attempts}
+    docs = list(db.Document.objects.filter(
+        classroom_id=class_id, pk__in=answered_docs
+    ).order_by("-created_at"))
+    doc_names = {doc.pk: doc.original_name for doc in docs}
 
     summary = {
         "all": len(attempts),
@@ -596,6 +615,7 @@ def wrong_book(request, class_id):
 
     filter_state = request.GET.get("state", "all").strip() or "all"
     rows = []
+    disabled = set(disabled_ids(class_id))
     for item in all_rows:
         if filter_state == "open" and item.state not in ("OPEN", "PENDING", "RETRYING", "BLOCKED"):
             continue
@@ -604,6 +624,7 @@ def wrong_book(request, class_id):
         if filter_state == "resolved" and item.state != "RESOLVED":
             continue
         doc_id = _resolve_doc_id(item.kp)
+        item.disabled = doc_id in disabled
         item.doc_name = doc_names.get(doc_id, "")
         item.state_label = _WRONG_STATE_LABELS.get(item.state, item.state)
         rows.append(item)
@@ -621,10 +642,17 @@ def wrong_book(request, class_id):
 def continue_wrong(request, class_id, wrong_id):
     account = current_account(request)
     auth_service.get_authorized_class(account, class_id)
-    item = db.WrongItem.objects.filter(pk=wrong_id, student_id=account.user_id,
-                                        classroom_id=class_id).first()
+    item = db.WrongItem.objects.select_related("kp").filter(
+        pk=wrong_id, student_id=account.user_id, classroom_id=class_id
+    ).first()
     if item is None:
         raise Http404("错题不存在或无权访问")
+    if version(_resolve_doc_id(item.kp)) is None:
+        return HttpResponse("课件已停用，历史作答仍可查看。", status=409)
+    from_plan = request.GET.get("intent") == "plan"
+    if from_plan and item.state != "PENDING":
+        # 旧计划不能把练习隐式升级为恢复、顽固再测或回访。
+        return redirect("student_wrong_book", class_id=class_id)
     available = open_assignments(item).first()
     if available:
         return redirect("student_question", class_id=class_id, q_id=available.question_id)
@@ -636,6 +664,9 @@ def continue_wrong(request, class_id, wrong_id):
                         attempt_id=source.attempt_id)
     if item.state == "RESOLVED":
         response["Location"] += "?revisit=1"
+    else:
+        intent = "plan" if from_plan else CONTINUE_INTENT[item.state]
+        response["Location"] += "?" + urlencode({"intent": intent})
     return response
 
 

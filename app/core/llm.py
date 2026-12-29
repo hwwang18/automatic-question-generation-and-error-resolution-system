@@ -19,7 +19,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol
+from typing import Any, Callable, Literal, Optional, Protocol
 
 import httpx
 
@@ -80,6 +80,23 @@ def parse_json_object(text: str) -> dict:
     return data
 
 
+class GuardedClient:
+    """每次业务调用前检查投放资格，真实客户端的内部重试也使用同一检查。"""
+
+    def __init__(self, client, check: Callable[[], None]):
+        self.client = client
+        self.check = check
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def generate_json(self, **kwargs):
+        self.check()
+        if isinstance(self.client, DeepSeekClient):
+            kwargs["before_retry"] = self.check
+        return self.client.generate_json(**kwargs)
+
+
 class DeepSeekClient:
     """DeepSeek JSON 模式客户端（线程安全：每次调用独立请求）。"""
 
@@ -121,6 +138,7 @@ class DeepSeekClient:
         user_prompt: str,
         temperature: float = 0.2,
         run_id: Optional[str] = None,
+        before_retry: Optional[Callable[[], None]] = None,
     ) -> dict:
         run_id = run_id or new_run_id("llm")
         input_hash = _hash_input(module, prompt_version, system_prompt, user_prompt)
@@ -138,6 +156,8 @@ class DeepSeekClient:
         attempts = self.max_retries + 1
         last_error: Optional[Exception] = None
         for attempt in range(1, attempts + 1):
+            if attempt > 1 and before_retry is not None:
+                before_retry()
             started = time.perf_counter()
             try:
                 if self.deadline is not None and time.monotonic() >= self.deadline:

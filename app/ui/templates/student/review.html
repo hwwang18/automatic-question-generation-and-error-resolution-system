@@ -55,7 +55,7 @@
       <li>
         <span style="flex:1"><strong>{{ round.goal }}</strong><br><span class="xs muted">{{ round.count }} 题</span></span>
         {% if round.count %}{% for wid in round.wrong_ids %}
-          <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id wid %}">练习知识点 {{ forloop.counter }} →</a>
+          <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id wid %}?intent=plan">练习知识点 {{ forloop.counter }} →</a>
         {% endfor %}{% endif %}
       </li>
     {% endfor %}</ol>

@@ -37,9 +37,11 @@
         <p class="small">{% if item.doc_name %}来源：{{ item.doc_name }} · {% endif %}第 {{ item.cycle_no }} 轮 · 本轮变式 {{ item.variant_count }}/{{ item.max_variants }}</p>
       </div>
       <div class="action-row">
+        {% if item.disabled %}<span class="muted">课件已停用，历史作答已保留</span>{% else %}
         <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id item.pk %}">
           {% if item.state == "RESOLVED" %}回访练习{% elif item.state == "STUBBORN" %}再次测验{% else %}继续练习{% endif %} →
         </a>
+        {% endif %}
       </div>
     </article>
   {% empty %}

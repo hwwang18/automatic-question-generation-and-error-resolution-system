@@ -344,6 +344,9 @@ from app.auth.permissions import auth_service, current_account, teacher_required
 from app.core.ids import new_id
 from app.db import models as db
 from app.modules.resolver import review_service
+from app.services.publication import set_publication
+from app.ui.registration import register
+from app.ui.classrooms import create_class, manage_class
 
 _BUILD_STEPS = (
     ("queued", "排队"),
@@ -602,11 +605,12 @@ class DjangoTeacherRepository:
 
     def retry_job(self, class_id: str, job_id: str) -> BuildJob:
         changed = db.BuildJob.objects.filter(pk=job_id, classroom_id=class_id,
+            document__publication_enabled=True,
             status__in=["failed", "interrupted"], retry_count__lt=3).update(
             status="queued", progress_stage="queued", error_message="", run_token="",
             retry_count=F("retry_count") + 1, updated_at=timezone.now())
         if not changed:
-            raise ValueError("任务状态已变化或已达到三次人工重试上限")
+            raise ValueError("课件已停用、任务状态已变化或已达到三次人工重试上限")
         return self.get_job(class_id, job_id)
 
     def list_class_questions(self, class_id: str) -> list[Question]:
@@ -661,6 +665,7 @@ def dashboard(request):
     account = current_account(request)
     ctx = _get_controller().get_dashboard_context(account)
     enriched_cards = []
+    student_ids = set()
     totals = {
         "classes": len(ctx["classes"]),
         "students": 0,
@@ -688,7 +693,7 @@ def dashboard(request):
         )
         needs_review_q = sum(1 for qr in idx["q_rows"] if qr.status == "needs_review")
 
-        totals["students"] += len(cls.student_ids)
+        student_ids.update(cls.student_ids)
         totals["docs"] += doc_count
         totals["active_q"] += active_q
         totals["unreviewed_q"] += unreviewed_q
@@ -748,8 +753,13 @@ def dashboard(request):
 
     recent_docs.sort(key=lambda r: r["doc"].created_at, reverse=True)
     ctx["class_cards"] = enriched_cards
-    ctx["primary_card"] = enriched_cards[0] if enriched_cards else None
+    selected = request.session.get("teacher_class_id")
+    ctx["primary_card"] = next(
+        (card for card in enriched_cards if card["cls"].class_id == selected),
+        enriched_cards[0] if enriched_cards else None,
+    )
     ctx["recent_docs"] = recent_docs[:6]
+    totals["students"] = len(student_ids)
     ctx["totals"] = totals
     return render(request, "teacher/dashboard.html", ctx)
 
@@ -816,6 +826,19 @@ def courseware(request, class_id: str):
     if is_htmx_request(dict(request.headers)) and request.GET.get("partial") == "1":
         return render(request, "teacher/partials/courseware_table.html", ctx)
     return render(request, "teacher/courseware.html", ctx)
+
+
+@teacher_required
+@require_POST
+def publication(request, class_id: str, document_id: str):
+    auth_service.get_authorized_class(current_account(request), class_id)
+    value = request.POST.get("enabled")
+    if value not in ("0", "1"):
+        return HttpResponseBadRequest("请选择课件投放状态")
+    set_publication(class_id, document_id, value == "1")
+    messages.success(request, "课件已重新启用，已退回的题目和旧分配不会恢复。"
+                     if value == "1" else "课件已停用，历史作答已保留。")
+    return redirect("teacher_courseware", class_id=class_id)
 
 
 @teacher_required
@@ -914,6 +937,9 @@ def job_status(request, class_id: str, job_id: str):
         )
     except LookupError as exc:
         raise Http404(str(exc)) from exc
+    ctx["publication_disabled"] = db.Document.objects.filter(
+        pk=ctx["job"].document_id, classroom_id=class_id, publication_enabled=False
+    ).exists()
     return render(request, template, ctx)
 
 @teacher_required
@@ -1152,6 +1178,10 @@ def class_report(request, class_id: str):
     return render(request, "teacher/class_report.html", ctx)
 
 urlpatterns = [
+    path("classes/new/", create_class, name="teacher_create_class"),
+    path("classes/<str:class_id>/manage/", manage_class, name="teacher_manage_class"),
+    path("register/", register, {"role": db.Role.STUDENT}, name="teacher_register"),
+    path("register/teacher/", register, {"role": db.Role.TEACHER}, name="teacher_register_teacher"),
     path("", dashboard, name="teacher_dashboard"),
     path(
         "classes/<str:class_id>/courseware/",
@@ -1168,6 +1198,8 @@ urlpatterns = [
         download_document,
         name="teacher_download_document",
     ),
+    path("classes/<str:class_id>/documents/<str:document_id>/publication/",
+         publication, name="teacher_publication"),
     path(
         "classes/<str:class_id>/documents/<str:document_id>/deactivate/",
         deactivate_document,

@@ -79,6 +79,7 @@ def class_weakness(items, attempts, kp_info: dict, student_count: int,
                            + policy.recent_weight * r, 4),
             top_wrong_question=top[0][0] if top else None,
             top_wrong_option=top[0][1] if top else None,
+            top_wrong_count=option_counts[top[0]] if top else 0,
             pages=sorted({source.get("page") for source in (kp.sources or [])
                           if isinstance(source, dict) and source.get("match") in ("exact", "normalized") and source.get("page")})))
     return sorted(result, key=lambda row: (-row["weakness"], row["kp_id"]))

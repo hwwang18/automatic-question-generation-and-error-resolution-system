@@ -26,6 +26,7 @@ import time
 from typing import Callable, Optional, Protocol
 
 from app.core.validator import normalize
+from app.core.llm import GuardedClient
 from app.modules.author import DefaultQuestionAuthor
 from app.core.anchors import DefaultAnchorLocator
 from app.core.interfaces import (
@@ -256,6 +257,27 @@ class StaleBuildRun(RuntimeError):
     """执行代号已失效，禁止旧执行写入。"""
 
 
+def _build_client(client, task):
+    def check():
+        from app.db import models as db
+
+        from django.db import close_old_connections, connection
+
+        # 并发出题线程只做短查询，不在模型等待期间持有空闲连接。
+        try:
+            active = db.BuildJob.objects.filter(
+                pk=task.job_id, run_token=task.run_token, status="running",
+                document_id=task.document_id, document__publication_enabled=True,
+            ).exists()
+        finally:
+            if not connection.in_atomic_block:
+                close_old_connections()
+        if not active:
+            raise StaleBuildRun(task.job_id)
+
+    return GuardedClient(client, check)
+
+
 class CourseBuildWorker:
     """独立建库编排 Worker：解析 -> A1 -> A2（并发）-> 原子落库开放。"""
 
@@ -292,6 +314,7 @@ class CourseBuildWorker:
         questions_per_kp: int,
         run_id: str = "",
         on_progress: Optional[Callable[[int, int], None]] = None,
+        client=None,
     ) -> list[Question]:
         active_kps = [kp for kp in kps if kp.status == "active"]
         if not active_kps:
@@ -308,7 +331,7 @@ class CourseBuildWorker:
                 src_blocks,
                 n=questions_per_kp,
                 run_id=f"{run_id}_{kp.kp_id}" if run_id else None,
-                llm=self.llm,
+                llm=self.llm if client is None else client,
                 locator=self.locator,
             )
 
@@ -384,11 +407,13 @@ class CourseBuildWorker:
             )
             if isinstance(self.extractor, DefaultKnowledgeExtractor):
                 self.extractor.run_id = run_id
+            client = (_build_client(self.llm, task)
+                      if isinstance(self.store, DjangoBuildJobStore) else self.llm)
             kps, metrics = self.extractor.extract_knowledge_points(
                 chunks,
                 course_id=task.course_id,
                 class_id=task.class_id,
-                llm=self.llm,
+                llm=client,
                 locator=self.locator,
             )
             active_kp_count = sum(kp.status == "active" for kp in kps)
@@ -421,7 +446,7 @@ class CourseBuildWorker:
 
             questions = self._generate_questions_concurrently(
                 kps, all_blocks, task.questions_per_kp, run_id,
-                on_progress=_report_authoring_progress,
+                on_progress=_report_authoring_progress, client=client,
             )
             active_q_count = sum(q.status == "active" for q in questions)
             needs_review_count = sum(q.status == "needs_review" for q in questions)
@@ -520,7 +545,7 @@ class DjangoBuildJobStore:
 
         for _ in range(4):
             row = (db.BuildJob.objects.select_related("document", "course")
-                   .filter(status=db.BuildJobStatus.QUEUED).order_by("created_at").first())
+                   .filter(status=db.BuildJobStatus.QUEUED, document__publication_enabled=True).order_by("created_at").first())
             if row is None:
                 return None
             token = uuid.uuid4().hex
@@ -529,7 +554,11 @@ class DjangoBuildJobStore:
             snapshot = {k: v for k, v in previous.items() if k != "history"}
             if snapshot:
                 history.append(snapshot)
-            claimed = db.BuildJob.objects.filter(pk=row.pk, status=db.BuildJobStatus.QUEUED).update(
+            claimed = db.BuildJob.objects.filter(
+                pk=row.pk, status=db.BuildJobStatus.QUEUED,
+                document__publication_enabled=True,
+                document__publication_version=row.document.publication_version,
+            ).update(
                 status=db.BuildJobStatus.RUNNING, progress_stage="parsing", error_message="",
                 run_token=token, updated_at=datetime.now(timezone.utc),
                 diagnostics={"history": history, "started_at": datetime.now(timezone.utc).isoformat()})
@@ -613,7 +642,10 @@ class DjangoBuildJobStore:
         # 为 KP 与题目 ID 加上 document_id 前缀，避免不同课件/班级主键冲突，且同任务重试幂等
         kp_id_map: dict[str, str] = {}
         with transaction.atomic():
-            if not db.BuildJob.objects.filter(pk=job_id, status="running", run_token=run_token).update(progress_stage="committing"):
+            if not db.BuildJob.objects.filter(
+                pk=job_id, document_id=document_id, document__publication_enabled=True,
+                status="running", run_token=run_token,
+            ).update(progress_stage="committing"):
                 raise StaleBuildRun(job_id)
             for kp in kps:
                 scoped_kp_id = _scoped_id("kp", document_id, kp.kp_id)

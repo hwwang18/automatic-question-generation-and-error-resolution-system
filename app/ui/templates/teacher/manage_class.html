@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}班级管理 · {{ classroom.name }}{% endblock %}
+{% block topbar_breadcrumb %}班级管理{% endblock %}
+{% block extra_head %}
+<style>
+.roster-bar {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.roster-entry {display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--line);padding:14px 0;overflow-wrap:anywhere}
+.roster-entry details {flex-shrink:0;text-align:right}
+.roster-entry summary,.class-edit summary {cursor:pointer;color:var(--ink-secondary);font-size:.88rem}
+.roster-entry details[open] {flex-shrink:1}
+.class-edit[open] summary {margin-bottom:12px}
+.class-name {overflow-wrap:anywhere;margin:6px 0 14px}
+</style>
+{% endblock %}
+{% block content %}
+<section class="page bento-stack">
+  <div class="panel">
+    <div class="section-head"><h2>我的班级 · {{ nav_classes|length }}</h2>
+      <a class="button button--sm" href="{% url 'teacher_create_class' %}">＋ 新建班级</a>
+    </div>
+    <nav class="roster-bar" aria-label="切换管理班级">
+      {% for item in nav_classes %}
+      <a class="button button--sm {% if item.pk != classroom.pk %}button--secondary{% endif %}" style="white-space:normal;overflow-wrap:anywhere" href="{% url 'teacher_manage_class' item.pk %}" {% if item.pk == classroom.pk %}aria-current="page"{% endif %}>{{ item.name }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+  <div class="bento-grid">
+    <div class="panel">
+      <span class="small muted">{{ classroom.course.name }}</span>
+      <h1 class="class-name">{{ classroom.name }}</h1>
+      <div class="roster-bar">
+        <a href="{% url 'teacher_courseware' classroom.pk %}">课件与建库</a>
+        <a href="{% url 'teacher_questions' classroom.pk %}">题库抽检</a>
+        <a href="{% url 'teacher_class_report' classroom.pk %}">班级报告</a>
+      </div>
+      <div class="section-head" style="margin-top:26px"><h2>学生名单 · {{ roster|length }} 人</h2></div>
+      {% for member in roster %}
+      <div class="roster-entry">
+        <div><strong>{{ member.student.display_name|default:member.student.username }}</strong>
+          <div class="small muted">{{ member.student.username }}</div></div>
+        <details>
+          <summary>移出班级</summary>
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="student_id" value="{{ member.student_id }}">
+            <p class="small">移出后无法再访问本班，账号和作答记录会保留。</p>
+            <button class="button button--danger button--sm" name="action" value="remove" type="submit">确认移出 {{ member.student.username }}</button>
+          </form>
+        </details>
+      </div>
+      {% empty %}<p class="small muted">本班暂无学生。可添加已有学生账号，或为新学生注册。</p>{% endfor %}
+    </div>
+    <div class="bento-stack">
+      <div class="panel">
+        <div class="section-head"><h2>添加学生</h2></div>
+        <form method="post">
+          {% csrf_token %}
+          <div class="field"><label for="username">学生登录账号</label>
+            <input type="text" id="username" name="username" maxlength="150" required autocomplete="off" placeholder="例如 s01"></div>
+          <button class="button" type="submit" name="action" value="add">加入本班</button>
+        </form>
+        <p class="small">还没有账号？ <a href="{% url 'teacher_register' %}?class_id={{ classroom.pk|urlencode }}">注册新学生</a></p>
+      </div>
+      <details class="panel class-edit">
+        <summary>修改班级名称</summary>
+        <form method="post">
+          {% csrf_token %}
+          <div class="field"><label for="name">班级名称</label>
+            <input type="text" id="name" name="name" maxlength="128" value="{{ classroom.name }}" required></div>
+          <button class="button button--secondary" type="submit" name="action" value="rename">保存名称</button>
+        </form>
+      </details>
+    </div>
+  </div>
+</section>
+{% endblock %}

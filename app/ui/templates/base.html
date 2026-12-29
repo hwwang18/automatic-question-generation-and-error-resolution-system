@@ -31,7 +31,9 @@
           <div class="class-switcher__menu" role="menu">
             {% for cls in nav_classes %}
               {% if user.role == 'teacher' %}
-                {% if nav_section == 'questions' %}
+                {% if nav_section == 'classes' %}
+                  <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'teacher_manage_class' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
+                {% elif nav_section == 'questions' %}
                   <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'teacher_questions' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
                 {% elif nav_section == 'report' %}
                   <a class="class-switcher__item {% if nav_sidebar_class_id == cls.class_id %}class-switcher__item--active{% endif %}" href="{% url 'teacher_class_report' cls.class_id %}"><span>{{ cls.name }}</span>{% if nav_sidebar_class_id == cls.class_id %}<span class="xs">当前</span>{% endif %}</a>
@@ -65,6 +67,14 @@
             <a class="nav-item {% if nav_section == 'dashboard' %}nav-item--active{% endif %}" href="{% url 'teacher_dashboard' %}">
               <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
               <span class="nav-item__label">全部班级</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'classes' %}nav-item--active{% endif %}" href="{% if nav_sidebar_class_id %}{% url 'teacher_manage_class' nav_sidebar_class_id %}{% else %}{% url 'teacher_create_class' %}{% endif %}">
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M16 3a4 4 0 0 1 0 8M18 13q4 1 4 7"/></svg>
+              <span class="nav-item__label">班级管理</span>
+            </a>
+            <a class="nav-item {% if nav_section == 'register' %}nav-item--active{% endif %}" href="{% url 'teacher_register' %}">
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M19 8v6m-3-3h6"/></svg>
+              <span class="nav-item__label">注册账号</span>
             </a>
           </div>
         </div>

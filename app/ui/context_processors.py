@@ -12,8 +12,11 @@ from __future__ import annotations
 from django.db.models import F
 
 from app.db import models as db
+from app.services.publication import published_questions
 
 _TEACHER_SECTIONS = {
+    "teacher_manage_class": "classes",
+    "teacher_create_class": "classes",
     "teacher_dashboard": "dashboard",
     "teacher_courseware": "courseware",
     "teacher_job_status": "courseware",
@@ -79,7 +82,10 @@ def navigation(request) -> dict:
                 active_class = cls
                 break
 
-    sidebar_class = active_class or (classes[0] if classes else None)
+    preferred = request.session.get("teacher_class_id") if role == "teacher" else None
+    sidebar_class = active_class or next(
+        (cls for cls in classes if cls.pk == preferred), classes[0] if classes else None
+    )
 
     nav_counts: dict[str, int] = {}
     if sidebar_class is not None:
@@ -100,9 +106,7 @@ def navigation(request) -> dict:
             }
         elif role == "student":
             base_qs = (
-                db.Question.objects.filter(
-                    kp__classroom_id=cid, status="active", variant_of__isnull=True
-                )
+                published_questions(cid).filter(variant_of__isnull=True)
                 .exclude(attempts__student_id=user.pk)
                 .values_list("evidence", flat=True)
             )
