@@ -56,7 +56,8 @@ _A2_VARIANT_SYSTEM_PROMPT = (
 )
 
 
-def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None, limit_chars=MAX_SOURCE_CHARS) -> str:
+def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None,
+                 limit_chars=MAX_SOURCE_CHARS, *, windows=None) -> str:
     lines: list[str] = []
     remaining = limit_chars
     for block in blocks:
@@ -64,6 +65,7 @@ def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None, li
         if remaining <= len(header):
             break
         raw = block.raw_text
+        start = 0
         limit = remaining - len(header)
         if kp and len(raw) > limit:
             anchor = next((a for a in kp.sources if a.match in ("exact", "normalized")
@@ -77,28 +79,39 @@ def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None, li
                 raw = raw[start:start + limit]
         text = raw.strip()[:limit]
         if text:
+            if windows is not None:
+                left = start + len(raw) - len(raw.lstrip())
+                windows.append((block, left, left + len(text)))
             line = header + text
             lines.append(line)
             remaining -= len(line) + 1
     return "\n".join(lines)
 
 
-def _anchor_excerpts(kp, blocks):
-    """Return complete raw quotes, including normalized matches with layout whitespace."""
+def _anchor_spans(kp, blocks):
+    """Map trusted normalized anchor positions back to raw block intervals."""
     for block in blocks:
+        norm, offsets = normalize_with_map(block.raw_text)
         for anchor in kp.sources:
             if (not anchor.is_student_ready or (anchor.document_id, anchor.page, anchor.block_id)
                     != (block.document_id, block.page, block.block_id)):
                 continue
             quote = anchor.quote.strip()
-            if quote and quote in block.raw_text:
-                yield block, quote
-            elif anchor.match == "normalized":
-                norm, offsets = normalize_with_map(block.raw_text)
-                target = normalize_text(quote)
+            target = normalize_text(quote)
+            if not target:
+                continue
+            start = anchor.start - block.norm_start
+            end = anchor.end - block.norm_start
+            if not (0 <= start < end <= len(norm) and norm[start:end] == target):
+                # Legacy offsets are recoverable only for an unambiguous match.
                 start = norm.find(target)
-                if target and start >= 0:
-                    yield block, block.raw_text[offsets[start]:offsets[start + len(target) - 1] + 1]
+                if start < 0 or norm.find(target, start + 1) >= 0:
+                    continue
+                end = start + len(target)
+            left, right = offsets[start], offsets[end - 1] + 1
+            raw = block.raw_text[left:right]
+            if raw == quote or (anchor.match == "normalized" and normalize_text(raw) == target):
+                yield block, left, right
 
 
 class DefaultQuestionAuthor:
@@ -136,8 +149,8 @@ class DefaultQuestionAuthor:
                 decisions.append({"kp_id": kp.kp_id, "stage": "authoring",
                                   "status": "skipped", "reason": reason})
 
-        excerpts = list(_anchor_excerpts(kp, blocks))
-        if not excerpts or n <= 0:
+        spans = list(_anchor_spans(kp, blocks))
+        if not spans or n <= 0:
             skip("no_source")
             return []
 
@@ -146,17 +159,20 @@ class DefaultQuestionAuthor:
         prompt = None
         while low <= high:
             limit = high if high == MAX_SOURCE_CHARS else (low + high) // 2
-            source = _source_text(blocks, kp, limit)
+            windows = []
+            source = _source_text(blocks, kp, limit, windows=windows)
             candidate = self._build_generation_prompt(kp, blocks, n, source=source)
             if fits_request(llm, _A2_SYSTEM_PROMPT, candidate, 0.8):
-                if any(quote in source for _, quote in excerpts):
+                if any(block is origin and left <= start and end <= right
+                       for block, left, right in windows for origin, start, end in spans):
                     prompt = candidate
                 low = limit + 1
             else:
                 high = limit - 1
         if prompt is None:
             # A centered window can cut the end of a long quote or omit a later block.
-            for block, quote in excerpts:
+            for block, start, end in spans:
+                quote = block.raw_text[start:end]
                 source = f"[第{block.page}页/{block.block_id}] {quote}"
                 if len(source) > MAX_SOURCE_CHARS:
                     continue

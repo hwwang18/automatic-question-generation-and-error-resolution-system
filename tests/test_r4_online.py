@@ -9,6 +9,8 @@ from django.test import Client
 from django.utils import timezone
 
 from app.db import models as db
+from app.modules.resolver import review_service
+from app.queries.student import resolve_review_task_action
 from app.repositories.teacher import DjangoTeacherRepository
 from app.services.publication import set_publication
 from app.worker import online
@@ -224,3 +226,93 @@ def test_lost_wrong_token_never_finishes_done(flow):
     job.refresh_from_db()
     assert job.status == "cancelled" and not flow.llm.calls
     assert db.WrongItem.objects.get().generation_token == "replacement"
+
+
+def first_review_action():
+    _, plan = review_service.build_student_review(**SCOPE)
+    task = db.ReviewTask.objects.filter(plan_id=plan.plan_id).first()
+    action = resolve_review_task_action(**SCOPE, task_id=task.pk)
+    assert action["action"] == "followup"
+    return action
+
+
+@pytest.mark.parametrize("interrupt", ["before_finish", "after_commit"])
+def test_assignment_commit_and_worker_interruption(flow, monkeypatch, interrupt):
+    class WorkerStopped(BaseException):
+        pass
+
+    candidate(flow, 20)
+    action = first_review_action()
+    task = action["task"]
+    job = online.enqueue(action["source"], action["intent"], task)
+    running = online.claim()
+    original_generate = flow._generate
+
+    def stop_before_finish(job, status, *args, **kwargs):
+        assert status == "done"
+        assert db.ReviewTask.objects.get(pk=task.pk).assignment_id
+        assert db.WrongItem.objects.get().generation_token == job.token
+        raise WorkerStopped()
+
+    def stop_after_commit(*args, **kwargs):
+        assert original_generate(*args, **kwargs).next_variant
+        raise WorkerStopped()
+
+    with monkeypatch.context() as patch:
+        if interrupt == "before_finish":
+            patch.setattr(online, "_finish", stop_before_finish)
+        else:
+            patch.setattr(flow, "_generate", stop_after_commit)
+        with pytest.raises(WorkerStopped):
+            online.execute(running, flow)
+
+    job.refresh_from_db()
+    task.refresh_from_db()
+    if interrupt == "before_finish":
+        assert job.status == "running" and job.token == running.token
+        assert not task.assignment_id and not db.VariantAssignment.objects.exists()
+        assert not db.Question.objects.filter(variant_of__isnull=False).exists()
+        assert db.WrongItem.objects.get().generation_token == running.token
+        db.OnlineJob.objects.filter(pk=job.pk).update(lease_until=timezone.now() - timedelta(seconds=1))
+        assert online.run_once(flow)
+    job.refresh_from_db()
+    task.refresh_from_db()
+    assert job.status == "done" and job.assignment_id == task.assignment_id
+    assert db.VariantAssignment.objects.get().pk == job.assignment_id
+    assert not job.token and not db.WrongItem.objects.get().generation_token
+    assert online.claim() is None
+
+
+def test_source_changes_between_review_resolution_and_admission(flow):
+    action = first_review_action()
+    old, task = action["source"], action["task"]
+    flow.handle_submission(**SCOPE, attempt_id="new-source", q_id="Q07",
+                           selected_option="B", latency_s=1)
+    db.WrongItemSource.objects.filter(attempt=old).update(created_at=timezone.now() - timedelta(days=1))
+    assert online.enqueue(old, action["intent"], task) is None
+    assert not flow.complete_followup(**SCOPE, attempt_id=old.pk, intent=action["intent"],
+                                      review_task_id=task.pk).next_variant
+    assert not db.OnlineJob.objects.exists() and not flow.llm.calls
+    fresh = resolve_review_task_action(**SCOPE, task_id=task.pk)
+    assert fresh["source"].pk == "new-source"
+    candidate(flow, 21)
+    job = online.enqueue(fresh["source"], fresh["intent"], task)
+    assert online.run_once(flow)
+    job.refresh_from_db()
+    task.refresh_from_db()
+    assert job.status == "done" and job.assignment_id == task.assignment_id
+    assert db.VariantAssignment.objects.get().pk == task.assignment_id
+
+
+def test_review_without_variant_cannot_finish_done(flow):
+    flow.llm.responses["A3"] = {
+        "misconception": "只看训练表现", "why_wrong": "忽视验证表现",
+        "evidence": "训练与验证", "contrast": "同时看训练和验证", "hint": "对照两个数据集",
+    }
+    action = first_review_action()
+    job = online.enqueue(action["source"], action["intent"], action["task"])
+    assert online.run_once(flow)
+    job.refresh_from_db()
+    assert not db.Feedback.objects.get(attempt=job.attempt).degraded
+    assert job.status == "degraded" and not job.assignment_id
+    assert db.ReviewTask.objects.get(pk=job.review_task_id).status == "pending"

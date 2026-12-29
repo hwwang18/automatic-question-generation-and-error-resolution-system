@@ -247,3 +247,32 @@ def test_budget_never_sends_partial_anchor(kp, blocks, locator, normalized):
     exact = MockLLM(budget=PromptBudget(limit, 128))
     author.generate_questions_for_kp(kp, [block], n=1, llm=exact, locator=locator)
     assert exact.calls and all(raw in call["user_prompt"] for call in exact.calls)
+
+
+@pytest.mark.parametrize("decoy", ["page", "other_block"])
+def test_budget_requires_anchor_in_its_own_raw_window(kp, blocks, locator, decoy):
+    author = DefaultQuestionAuthor()
+    base = blocks[0]
+    first = base.model_copy(update={"page": 12, "block_id": "b", "raw_text": "12" + "甲" * 200})
+    anchor = kp.sources[0].model_copy(update={
+        "document_id": first.document_id, "page": 12, "block_id": "b",
+        "start": 0, "end": 2, "quote": "12", "match": "exact"})
+    inputs, anchors = [first], [anchor]
+    visible = "1"
+    if decoy == "other_block":
+        first = first.model_copy(update={"page": 3})
+        other = first.model_copy(update={"block_id": "second-block", "raw_text": "12"})
+        inputs = [first, other]
+        anchors = [anchor.model_copy(update={"page": 3, "end": 202, "quote": first.raw_text}),
+                   anchor.model_copy(update={"page": 3, "block_id": other.block_id})]
+        visible = "12"
+    kp = kp.model_copy(update={"sources": anchors})
+    source = f"[第{first.page}页/b] {visible}"
+    prompt = author._build_generation_prompt(kp, inputs, 1, source=source)
+    limit = PromptBudget(4000, 128).estimate(
+        _A2_SYSTEM_PROMPT, prompt, metadata=request_metadata(MockLLM(), 0.8))
+    llm = MockLLM(budget=PromptBudget(limit, 128))
+    decisions = []
+    assert author.generate_questions_for_kp(
+        kp, inputs, n=1, llm=llm, locator=locator, decisions=decisions) == []
+    assert not llm.calls and decisions[0]["reason"] == "prompt_budget_exceeded"

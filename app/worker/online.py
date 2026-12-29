@@ -56,7 +56,8 @@ def _current(job, *, check_event=True):
             or not db.Attempt.objects.filter(pk=job.attempt_id, question__status__in=HISTORICAL_STATUSES,
                 student_id=wrong.student_id, classroom_id=wrong.classroom_id).exists()):
         return False
-    if job.review_task_id and not can_start(job.review_task_id, wrong, job.document_id):
+    if job.review_task_id and not can_start(
+            job.review_task_id, wrong, job.document_id, attempt_id=job.attempt_id):
         return False
     return True
 
@@ -65,6 +66,13 @@ def check_lease(job):
     now = timezone.now()
     if not db.OnlineJob.objects.filter(pk=job.pk, status="running", token=job.token,
             lease_until__gt=now, deadline__gt=now).exists() or not _current(job):
+        raise StaleJob()
+
+
+def finish_assignment(job, assignment_id):
+    """Run inside the assignment transaction. A lost lease rolls back publication."""
+    check_lease(job)
+    if not _finish(job, "done", assignment_id=assignment_id):
         raise StaleJob()
 
 
@@ -93,7 +101,7 @@ def enqueue(attempt, intent="auto", review_task=None):
     if intent not in {"retest", "practice", "revisit", "recover"}:
         intent = "auto"
     task_id = review_task.pk if review_task else None
-    if task_id and not can_start(task_id, wrong, doc):
+    if task_id and not can_start(task_id, wrong, doc, attempt_id=attempt.pk):
         return None
     key = hashlib.sha256(json.dumps([attempt.pk, wrong.cycle_no, revision, intent, task_id]).encode()).hexdigest()
     now = timezone.now()
@@ -162,6 +170,9 @@ def execute(job, service=None):
         check_lease(job)
         result = service._generate(job.attempt, job.wrong, job.intent, job.publication_version,
                                    job.review_task_id, online_job=job)
+        if result.next_variant:
+            # finish_assignment committed the result together with the binding.
+            return
         with transaction.atomic():
             now = timezone.now()
             if not _current(job, check_event=False):
@@ -169,9 +180,8 @@ def execute(job, service=None):
             if now >= job.lease_until:
                 _expire(job, now)
                 return
-            assignment = result.next_variant.variant_assignment_id if result.next_variant else None
-            degraded = result.feedback and result.feedback.degraded and not assignment
-            _finish(job, "degraded" if degraded else "done", assignment_id=assignment)
+            degraded = job.review_task_id is not None or (result.feedback and result.feedback.degraded)
+            _finish(job, "degraded" if degraded else "done")
     except StaleJob:
         with transaction.atomic():
             now = timezone.now()

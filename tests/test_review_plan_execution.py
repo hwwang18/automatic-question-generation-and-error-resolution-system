@@ -153,7 +153,8 @@ def test_reopen_rejects_unconsumed_old_round_task(course, client, monkeypatch):
     assert (wrong.cycle_no, wrong.state) == (2, "PENDING")
 
 
-def test_revisit_opens_at_boundary(course, client, monkeypatch, settings):
+@pytest.fixture
+def revisit_case(course, client, settings):
     document()
     wrong = add_wrong(course, 1)
     now = timezone.now()
@@ -166,17 +167,26 @@ def test_revisit_opens_at_boundary(course, client, monkeypatch, settings):
     assert task.available_at == now + timedelta(days=2)
     client.force_login(db.User.objects.get(pk="s01"))
     endpoint = BASE + f"review/tasks/{task.pk}/start/"
+    previous = db.ReviewTask.objects.get(plan_id=plan.plan_id, round_no=2)
+    return task, previous, endpoint
+
+
+def test_due_revisit_waits_for_previous_round(revisit_case, client, monkeypatch):
+    task, previous, endpoint = revisit_case
     monkeypatch.setattr(timezone, "now", lambda: task.available_at - timedelta(seconds=1))
     assert post_and_wait(client, endpoint).status_code == 409
-    llm = MockLLM(responses={"A2": {"question": question_payload(
-        stem="回访时怎样判断另一组数据的模型表现？", quote="训练与验证")}})
-    monkeypatch.setattr(student, "submission_orchestrator", DefaultSubmissionOrchestrator(llm=llm))
     monkeypatch.setattr(timezone, "now", lambda: task.available_at)
-    # An open revisit may not start or silently substitute round 2.
-    previous = db.ReviewTask.objects.get(plan_id=plan.plan_id, round_no=2)
+    assert previous.status == "pending"
     assert post_and_wait(client, endpoint).status_code == 409
     assert not db.OnlineJob.objects.exists()
     assert not db.VariantAssignment.objects.exists()
+
+
+def test_revisit_opens_at_boundary(revisit_case, client, monkeypatch):
+    task, previous, endpoint = revisit_case
+    llm = MockLLM(responses={"A2": {"question": question_payload(
+        stem="回访时怎样判断另一组数据的模型表现？", quote="训练与验证")}})
+    monkeypatch.setattr(student, "submission_orchestrator", DefaultSubmissionOrchestrator(llm=llm))
     assert post_and_wait(client, BASE + f"review/tasks/{previous.pk}/start/").status_code == 302
     previous.refresh_from_db()
     assert previous.assignment_id and previous.round_no == 2
@@ -185,6 +195,12 @@ def test_revisit_opens_at_boundary(course, client, monkeypatch, settings):
            previous.assignment.question_id, previous.assignment_id)
     previous.refresh_from_db()
     assert previous.status == "completed"
+    # With the prerequisite satisfied, time must independently block the revisit.
+    monkeypatch.setattr(timezone, "now", lambda: task.available_at - timedelta(seconds=1))
+    assert post_and_wait(client, endpoint).status_code == 409
+    assert not db.OnlineJob.objects.filter(review_task=task).exists()
+    assert db.VariantAssignment.objects.count() == 1
+    monkeypatch.setattr(timezone, "now", lambda: task.available_at)
     llm.responses["A2"] = {"question": question_payload(
         stem="隔一段时间再次验证时，如何识别模型表现的差异？", quote="训练与验证")}
     started = post_and_wait(client, endpoint)

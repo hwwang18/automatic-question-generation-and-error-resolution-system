@@ -274,7 +274,8 @@ class DefaultSubmissionOrchestrator:
             classroom_id=class_id, kp_id=row.question.kp_id).first()
         if not wrong:
             return self._response(row)
-        if review_task_id and not can_start(review_task_id, wrong, row.question.evidence.get("document_id")):
+        if review_task_id and not can_start(
+                review_task_id, wrong, row.question.evidence.get("document_id"), attempt_id=row.pk):
             return self._response(row)
         now = timezone.now()
         token = new_id()
@@ -311,6 +312,13 @@ class DefaultSubmissionOrchestrator:
             if version(question.evidence.document_id) != revision:
                 raise LLMError("课件已停用或投放状态已变化")
 
+        def publish(question, assignment_id):
+            view = StudentQuestionView.from_question(question, assignment_id)
+            if online_job:
+                from app.worker.online import finish_assignment
+                finish_assignment(online_job, assignment_id)
+            return view
+
         llm = GuardedClient(llm, check)
         pages = [question.evidence.page]
         blocks = block_store.load_source_blocks(question.evidence.document_id, pages)
@@ -344,18 +352,22 @@ class DefaultSubmissionOrchestrator:
                 with transaction.atomic():
                     if online_job:
                         check()
+                    if not db.WrongItem.objects.filter(
+                            pk=wrong_row.pk, generation_token=wrong_row.generation_token).exists():
+                        return self._response(row)
                     if not open_assignments(wrong_row).filter(pk=existing.pk).exists():
                         return self._response(row)
                     if review_task_id is None or attach_assignment(review_task_id, wrong_row, existing):
-                        next_view = StudentQuestionView.from_question(existing.question.to_schema(), existing.pk)
+                        next_view = publish(existing.question.to_schema(), existing.pk)
             else:
                 next_view = self._create_variant(wrong_row, row, question, blocks, llm, revision,
-                                                 review_task_id, check if online_job else None)
+                                                 publish, review_task_id, check if online_job else None)
         response = self._response(row)
         response.next_variant = next_view
         return response
 
-    def _create_variant(self, wrong_row, row, question, blocks, llm, revision, review_task_id=None, lease_check=None):
+    def _create_variant(self, wrong_row, row, question, blocks, llm, revision, publish,
+                        review_task_id=None, lease_check=None):
         kp = row.question.kp.to_schema()
         history = db.VariantAssignment.objects.filter(wrong__student_id=wrong_row.student_id)
         stems = list(history.order_by("-created_at", "-pk")
@@ -389,22 +401,22 @@ class DefaultSubmissionOrchestrator:
         with transaction.atomic():
             if lease_check:
                 lease_check()
-            # 先做条件写，旧请求不能把新的轮次标为 BLOCKED。
-            current = db.WrongItem.objects.filter(pk=wrong_row.pk,
+            # Keep ownership until publication. SQLite starts this transaction IMMEDIATE.
+            locked = db.WrongItem.objects.select_for_update().filter(pk=wrong_row.pk,
                 cycle_no=wrong_row.cycle_no, state=wrong_row.state,
-                generation_token=wrong_row.generation_token)
-            if not current.update(generation_until=None, generation_token=""):
+                generation_token=wrong_row.generation_token).first()
+            if locked is None:
                 return None
             if version(question.evidence.document_id, lock=True) != revision:
                 return None
-            locked = db.WrongItem.objects.get(pk=wrong_row.pk)
-            if review_task_id and not can_start(review_task_id, locked, question.evidence.document_id):
+            if review_task_id and not can_start(
+                    review_task_id, locked, question.evidence.document_id, attempt_id=row.pk):
                 return None
             existing = open_assignments(locked).first()
             if existing:
                 if review_task_id is not None and not attach_assignment(review_task_id, locked, existing):
                     return None
-                return StudentQuestionView.from_question(existing.question.to_schema(), existing.pk)
+                return publish(existing.question.to_schema(), existing.pk)
             if generated is not None:
                 # Check again under the write lock, including revoked and earlier cycles.
                 key = fingerprint(generated.stem)
@@ -435,7 +447,7 @@ class DefaultSubmissionOrchestrator:
             if review_task_id is not None and not attach_assignment(review_task_id, locked, assignment):
                 transaction.set_rollback(True)
                 return None
-        return StudentQuestionView.from_question(generated, assignment.pk)
+            return publish(generated, assignment.pk)
 
 
 submission_orchestrator = DefaultSubmissionOrchestrator()

@@ -167,3 +167,7 @@ Windows、Python 3.14、Django 5.2.20，独立临时 SQLite，LLM_MODE=mock。�
 ## 2026-12-30 九项复核修订
 
 按 [测试报告 §22](测试报告.md) 记录九项处理。撤回全局 DEBUG 和备份测试平台分支。跨轮改为明确冲突，退回时按同一错题同一轮次处理旧任务，重新生成仍需独立校验。Windows 隔离导出全量 pytest 共 415 passed、1 failed、1 skipped。原备份用例在 Windows 的 POSIX 0600 断言失败，待 Ubuntu 原样复验。TC-P1-04-02 仍跳过，D5 待验。
+
+## 2026-12-30 四项复核修订
+
+[测试报告 §23](测试报告.md) 覆盖在线任务提交中断、复习来源切换、回访时间边界和引文区间。定向回归 73 项通过。Windows 隔离导出全量 pytest 为 422 passed、1 failed、1 skipped。备份用例的 POSIX 0600 原断言失败，待 Ubuntu 原样复验。TC-P1-04-02 跳过，D5 待验。

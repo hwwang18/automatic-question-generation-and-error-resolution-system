@@ -121,9 +121,14 @@ def first_ready(task, wrong):
     return task
 
 
-def can_start(task_id, wrong, document_id):
+def can_start(task_id, wrong, document_id, *, attempt_id=None):
     task = db.ReviewTask.objects.select_related("plan").filter(pk=task_id).first()
-    return bool(task and task.document_id == document_id and first_ready(task, wrong) == task)
+    if not task or task.document_id != document_id or first_ready(task, wrong) != task:
+        return False
+    if attempt_id is None:
+        return True
+    source = latest_source(wrong)
+    return source is not None and source.attempt_id == attempt_id
 
 
 def attach_assignment(task_id, wrong, assignment):
