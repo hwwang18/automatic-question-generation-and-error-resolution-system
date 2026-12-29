@@ -148,7 +148,7 @@ def test_md_render_and_inline_table_escape_xss() -> None:
 
 
 @pytest.mark.django_db
-def test_teacher_note_persistence_and_long_id_truncation_in_pages(settings) -> None:
+def test_teacher_note_persistence_and_long_id_truncation_in_pages(demo_mode, settings) -> None:
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     call_command("seed_demo", stdout=StringIO())
 

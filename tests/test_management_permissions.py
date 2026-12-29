@@ -33,7 +33,7 @@ TEACHER_DATA = {
 
 
 @pytest.fixture(autouse=True)
-def demo_data():
+def demo_data(demo_mode):
     call_command("seed_demo", verbosity=0)
 
 

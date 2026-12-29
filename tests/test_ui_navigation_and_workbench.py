@@ -17,7 +17,7 @@ from app.worker.runner import CourseBuildWorker, InMemoryBuildJobStore
 
 
 @pytest.fixture
-def wb(db, settings):
+def wb(demo_mode, db, settings):
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     call_command("seed_demo", stdout=StringIO())
     now = datetime.now(timezone.utc)

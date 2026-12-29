@@ -28,7 +28,7 @@ def p95(values):
     return sorted(values)[max(0, math.ceil(len(values) * .95) - 1)]
 
 
-def test_30_students_feedback_does_not_block_grading(settings, monkeypatch, tmp_path):
+def test_30_students_feedback_does_not_block_grading(demo_mode, settings, monkeypatch, tmp_path):
     assert os.getenv('DJANGO_TEST_DB_PATH'), 'Set DJANGO_TEST_DB_PATH to an isolated test database'
     assert Path(connection.settings_dict['NAME']).resolve() == Path(os.environ['DJANGO_TEST_DB_PATH']).resolve()
     settings.PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']

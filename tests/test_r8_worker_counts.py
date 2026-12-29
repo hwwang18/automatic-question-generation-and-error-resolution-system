@@ -46,7 +46,7 @@ def _upload_and_build(teacher: Client, answer: str) -> db.BuildJob:
 
 @pytest.mark.django_db(transaction=True)
 def test_worker_completion_log_reports_post_publication_counts(
-    settings, tmp_path, monkeypatch, caplog
+    demo_mode, settings, tmp_path, monkeypatch, caplog
 ):
     settings.COURSEWARE_ROOT = tmp_path / "courseware"
     settings.TRACE_DIR = tmp_path / "trace"

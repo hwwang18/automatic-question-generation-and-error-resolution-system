@@ -6,12 +6,12 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import call_command, CommandError
 
-from app.core.budget import PromptBudget
+from app.core.budget import PromptBudget, request_metadata
 from app.core.llm import MockLLM, PermanentLLMError
 from app.core.orchestrator import DefaultSubmissionOrchestrator
 from app.db import models as db
 from app.db.admin import ResetPasswordForm
-from app.modules.author import DefaultQuestionAuthor
+from app.modules.author import DefaultQuestionAuthor, _A2_SYSTEM_PROMPT
 from app.modules.resolver import review_service
 from app.repositories.teacher import DjangoTeacherRepository
 from app.services.publication import deactivate_document_questions
@@ -94,6 +94,9 @@ def test_deploy_and_no_fallback(monkeypatch):
         assert "UMask=0027" in unit and 'ExecStartPre=/usr/bin/test "${DJANGO_DEBUG}" = false' in unit
     script = (root / "setup_ubuntu.sh").read_text(encoding="utf8")
     permissions = next(line for line in script.splitlines() if "chmod 750" in line)
+    assert "umask 0022" in script and "sudo -u www-data" in script
+    assert script.index("umask 0022") < script.index("python3 -m venv")
+    assert 'sudo -u www-data "${VENV_DIR}/bin/gunicorn" --version' in script
     assert all(name in permissions for name in ("data/traces", "logs", "data/uploads"))
 
     def missing():
@@ -181,3 +184,66 @@ def test_a2_skips_one_kp_and_continues(kp, blocks, locator):
     questions = worker._generate_questions_concurrently([huge, kp], blocks, 1, decisions=decisions)
     assert decisions[0]["kp_id"] == "oversize" and decisions[0]["reason"] == "prompt_budget_exceeded"
     assert questions and questions[0].kp_id == kp.kp_id
+
+
+@pytest.mark.django_db
+def test_production_defaults_without_demo_fixture(settings):
+    assert not settings.DEBUG
+    with pytest.raises(CommandError):
+        call_command("seed_demo")
+    admin = db.User.objects.create(username="disabled_login", is_staff=True, is_superuser=True)
+    with pytest.raises(CommandError):
+        call_command("check_admin_access")
+    admin.set_unusable_password()
+    admin.save()
+    with pytest.raises(CommandError):
+        call_command("check_admin_access")
+    admin.set_password("ValidLocal!922")
+    admin.save()
+    call_command("check_admin_access", stdout=StringIO())
+
+
+def test_seed_preserves_name_and_rejects_conflicts(course):
+    teacher = db.User.objects.get(pk="t01")
+    teacher.display_name = "教师新姓名"
+    teacher.save()
+    call_command("seed_demo", stdout=StringIO())
+    teacher.refresh_from_db()
+    assert teacher.display_name == "教师新姓名"
+    original = teacher.password
+    db.User.objects.filter(pk="s03").update(role="teacher")
+    with pytest.raises(CommandError):
+        call_command("seed_demo", reset_passwords=True)
+    teacher.refresh_from_db()
+    assert teacher.password == original and db.User.objects.get(pk="s03").role == "teacher"
+    db.User.objects.filter(pk="s03").update(username="different", role="student")
+    with pytest.raises(CommandError):
+        call_command("seed_demo")
+    db.ClassMembership.objects.filter(student_id="s03").delete()
+    db.User.objects.filter(pk="s03").delete()
+    db.User.objects.create(username="s03", role="student")
+    with pytest.raises(CommandError):
+        call_command("seed_demo")
+
+
+@pytest.mark.parametrize("normalized", [False, True])
+def test_budget_never_sends_partial_anchor(kp, blocks, locator, normalized):
+    author = DefaultQuestionAuthor()
+    anchor = kp.sources[0]
+    block = next(b for b in blocks if (b.page, b.block_id) == (anchor.page, anchor.block_id))
+    quote = "引文" * 50
+    raw = "引 文" * 50 if normalized else quote
+    source = f"[第{block.page}页/{block.block_id}] {raw}"
+    block = block.model_copy(update={"raw_text": "甲" * 500 + raw + "乙" * 500})
+    anchor = anchor.model_copy(update={"quote": quote, "match": "normalized" if normalized else "exact"})
+    kp = kp.model_copy(update={"sources": [anchor]})
+    prompt = author._build_generation_prompt(kp, [block], 1, source=source)
+    budget = PromptBudget(4000, 128)
+    limit = budget.estimate(_A2_SYSTEM_PROMPT, prompt, metadata=request_metadata(MockLLM(), 0.8))
+    decisions = []
+    small = MockLLM(budget=PromptBudget(limit - 1, 128))
+    author.generate_questions_for_kp(kp, [block], n=1, llm=small, locator=locator, decisions=decisions)
+    assert not small.calls and decisions[0]["reason"] == "prompt_budget_exceeded"
+    exact = MockLLM(budget=PromptBudget(limit, 128))
+    author.generate_questions_for_kp(kp, [block], n=1, llm=exact, locator=locator)
+    assert exact.calls and all(raw in call["user_prompt"] for call in exact.calls)

@@ -49,6 +49,7 @@ def _finish(job, status, message="", assignment_id=None):
 def _current(job, *, check_event=True):
     wrong = db.WrongItem.objects.filter(pk=job.wrong_id, cycle_no=job.cycle_no).first()
     if (wrong is None or (check_event and wrong.last_event_at != job.event_at)
+            or (check_event and job.status == "running" and wrong.generation_token != job.token)
             or version(job.document_id) != job.publication_version
             or not db.ClassMembership.objects.filter(student_id=wrong.student_id,
                                                      classroom_id=wrong.classroom_id).exists()
@@ -101,9 +102,13 @@ def enqueue(attempt, intent="auto", review_task=None):
         if existing.status in ACTIVE and existing.deadline <= now:
             _expire(existing, now)
             existing.refresh_from_db()
-        retryable = existing.status in {"failed", "degraded", "cancelled"} or (
-            existing.status == "done" and (not existing.assignment_id or existing.assignment.revoked))
-        if not retryable or (intent == "auto" and existing.status != "cancelled"):
+        revoked = (existing.status == "done" and existing.assignment_id
+                   and existing.assignment.revoked and not existing.assignment.consumed)
+        retryable = existing.status == "cancelled" or revoked
+        if intent != "auto":
+            retryable = retryable or existing.status in {"failed", "degraded"} or (
+                existing.status == "done" and not existing.assignment_id)
+        if not retryable:
             return existing
     active = db.OnlineJob.objects.filter(attempt__student_id=attempt.student_id,
                                         status__in=ACTIVE, deadline__gt=now)

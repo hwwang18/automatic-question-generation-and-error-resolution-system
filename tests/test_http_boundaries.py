@@ -9,7 +9,7 @@ from app.db import models
 
 
 @pytest.fixture
-def boundary_course(db, settings):
+def boundary_course(demo_mode, db, settings):
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     call_command("seed_demo", stdout=StringIO())
     source = {"document_id": "doc-bound", "page": 1, "block_id": "b1",

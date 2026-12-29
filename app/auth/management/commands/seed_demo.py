@@ -71,6 +71,8 @@ class Command(BaseCommand):
         users: dict[str, User] = {}
         created_users = 0
         for user_id, username, display_name, role in DEMO_USERS:
+            if User.objects.filter(pk=user_id).exclude(username=username).exists():
+                raise CommandError("演示账号 ID 已被其他账号占用，停止播种")
             user, created = User.objects.get_or_create(
                 username=username,
                 defaults={
@@ -80,6 +82,8 @@ class Command(BaseCommand):
                     "is_active": True,
                 },
             )
+            if user.pk != user_id or user.role != role:
+                raise CommandError("演示账号身份或角色冲突，停止播种")
             if created:
                 created_users += 1
                 user.set_password(password)
@@ -87,16 +91,6 @@ class Command(BaseCommand):
             elif reset:
                 user.set_password(password)
                 user.save(update_fields=["password"])
-            # 角色/显示名以常量表为准，便于重复执行时纠正手工改动
-            changed_fields = []
-            if user.role != role:
-                user.role = role
-                changed_fields.append("role")
-            if user.display_name != display_name:
-                user.display_name = display_name
-                changed_fields.append("display_name")
-            if changed_fields:
-                user.save(update_fields=changed_fields)
             users[user_id] = user
 
         created_classes = 0

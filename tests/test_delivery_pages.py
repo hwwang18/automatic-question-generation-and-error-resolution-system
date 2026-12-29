@@ -7,7 +7,7 @@ from app.db.models import User
 
 
 @pytest.mark.django_db
-def test_teacher_delivery_pages(client):
+def test_teacher_delivery_pages(demo_mode, client):
     call_command("seed_demo", verbosity=0)
     client.force_login(User.objects.get(username="t01"))
     for url, template in (

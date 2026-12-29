@@ -172,10 +172,29 @@ def test_revisit_opens_at_boundary(course, client, monkeypatch, settings):
         stem="回访时怎样判断另一组数据的模型表现？", quote="训练与验证")}})
     monkeypatch.setattr(student, "submission_orchestrator", DefaultSubmissionOrchestrator(llm=llm))
     monkeypatch.setattr(timezone, "now", lambda: task.available_at)
+    # An open revisit may not start or silently substitute round 2.
+    previous = db.ReviewTask.objects.get(plan_id=plan.plan_id, round_no=2)
+    assert post_and_wait(client, endpoint).status_code == 409
+    assert not db.OnlineJob.objects.exists()
+    assert not db.VariantAssignment.objects.exists()
+    assert post_and_wait(client, BASE + f"review/tasks/{previous.pk}/start/").status_code == 302
+    previous.refresh_from_db()
+    assert previous.assignment_id and previous.round_no == 2
+    assert db.VariantAssignment.objects.count() == 1
+    submit(student.submission_orchestrator, "previous", "A",
+           previous.assignment.question_id, previous.assignment_id)
+    previous.refresh_from_db()
+    assert previous.status == "completed"
+    llm.responses["A2"] = {"question": question_payload(
+        stem="隔一段时间再次验证时，如何识别模型表现的差异？", quote="训练与验证")}
     started = post_and_wait(client, endpoint)
     assert started.status_code == 302
     assert post_and_wait(client, endpoint).url == started.url
-    assert db.VariantAssignment.objects.count() == 1
+    task.refresh_from_db()
+    assert task.round_no == 3 and task.assignment_id != previous.assignment_id
+    assert db.OnlineJob.objects.get(review_task=task).assignment_id == task.assignment_id
+    assert db.VariantAssignment.objects.filter(consumed=False, revoked=False).get() == task.assignment
+    assert db.VariantAssignment.objects.count() == 2
 
 
 def test_resume_after_five_tasks_and_competing_start(course, client, monkeypatch):

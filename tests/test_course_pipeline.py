@@ -56,7 +56,7 @@ def choice(stem):
 
 @pytest.mark.parametrize("kind", ["pptx", "pdf"])
 @pytest.mark.django_db(transaction=True)
-def test_two_formats_complete_pipeline(kind, settings, tmp_path, monkeypatch):
+def test_two_formats_complete_pipeline(demo_mode, kind, settings, tmp_path, monkeypatch):
     settings.COURSEWARE_ROOT = tmp_path / "courseware"
     settings.TRACE_DIR = tmp_path / "trace"
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]

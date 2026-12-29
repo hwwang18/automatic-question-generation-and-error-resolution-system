@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu 24.04 LTS（x86_64）初始化与部署前检查脚本（成员甲维护）
 set -euo pipefail
-umask 0027
 
 APP_ROOT="/srv/courseware"
 REPO_DIR="${APP_ROOT}/repo"
@@ -14,16 +13,23 @@ echo "=== 2. 检查 Python 3.12 与系统依赖 ==="
 python3 --version
 
 echo "=== 3. 创建数据与私有课件目录 ==="
-sudo mkdir -p "${APP_ROOT}/data/uploads" "${APP_ROOT}/data/traces" "${APP_ROOT}/backups" "${APP_ROOT}/logs" "${APP_ROOT}/staticfiles"
+sudo install -d -m 0750 -o www-data -g www-data "${APP_ROOT}/data" "${APP_ROOT}/data/uploads" "${APP_ROOT}/data/traces" "${APP_ROOT}/backups" "${APP_ROOT}/logs"
+sudo install -d -m 0755 "${APP_ROOT}/staticfiles"
 sudo chown -R www-data:www-data "${APP_ROOT}/data" "${APP_ROOT}/backups" "${APP_ROOT}/logs" "${APP_ROOT}/staticfiles"
 sudo chmod 750 "${APP_ROOT}/data" "${APP_ROOT}/data/traces" "${APP_ROOT}/logs" "${APP_ROOT}/data/uploads" "${APP_ROOT}/backups"
 
 echo "=== 4. 初始化虚拟环境并安装依赖 ==="
-if [ ! -d "${VENV_DIR}" ]; then
-  python3 -m venv "${VENV_DIR}"
-fi
-"${VENV_DIR}/bin/pip" install --upgrade pip
-"${VENV_DIR}/bin/pip" install -r "${REPO_DIR}/requirements.txt"
+# Keep the runtime readable to www-data without granting it write access.
+(
+  umask 0022
+  if [ ! -d "${VENV_DIR}" ]; then
+    python3 -m venv "${VENV_DIR}"
+  fi
+  "${VENV_DIR}/bin/pip" install --upgrade pip
+  "${VENV_DIR}/bin/pip" install -r "${REPO_DIR}/requirements.txt"
+)
+sudo -u www-data "${VENV_DIR}/bin/python" -c 'import django, gunicorn'
+sudo -u www-data "${VENV_DIR}/bin/gunicorn" --version
 
 echo "=== 5. 检查本地 HTMX 静态依赖 ==="
 test -f "${REPO_DIR}/app/ui/static/vendor/htmx/htmx.min.js"

@@ -9,6 +9,7 @@ from django.test import Client
 from django.utils import timezone
 
 from app.db import models as db
+from app.repositories.teacher import DjangoTeacherRepository
 from app.services.publication import set_publication
 from app.worker import online
 from tests.test_student_flow import course
@@ -165,3 +166,61 @@ def test_explicit_recovery_after_revocation(flow, client):
     assert retry.status_code == 202 and online.run_once(flow)
     assert db.OnlineJob.objects.get().assignment_id != first.pk
     assert db.VariantAssignment.objects.filter(revoked=False).count() == 1
+
+
+def reject_original():
+    DjangoTeacherRepository().record_question_review(
+        class_id="cls_01", q_id="Q07", decision="rejected", reviewer_id="t01")
+
+
+@pytest.mark.parametrize("asynchronous", [True, False])
+def test_auto_after_completed_assignment_revoked(flow, client, asynchronous):
+    candidate(flow, 10)
+    assert client.post(URL).status_code == 202 and online.run_once(flow)
+    old = db.VariantAssignment.objects.get()
+    reject_original()
+    old.refresh_from_db()
+    assert old.revoked and not old.consumed
+    candidate(flow, 11)
+    if asynchronous:
+        assert client.post(URL).status_code == 202 and online.run_once(flow)
+        fresh_id = db.OnlineJob.objects.get(status="done").assignment_id
+    else:
+        result = flow.complete_followup(**SCOPE, attempt_id="a0")
+        fresh_id = result.next_variant.variant_assignment_id
+    fresh = db.VariantAssignment.objects.get(revoked=False, consumed=False)
+    assert fresh.pk == fresh_id and fresh.pk != old.pk and fresh.question.status == "active"
+    assert db.Attempt.objects.get(pk="a0").question.status == "rejected"
+
+
+def test_reject_older_source_cancels_shared_lease_and_can_restart(flow):
+    from tests.test_variant_scheduling import misses
+    misses(flow, 1)
+    latest = db.Attempt.objects.get(pk="a1")
+    assert db.WrongItemSource.objects.count() == 2
+    job = online.enqueue(latest)
+    running = online.claim()
+    assert running.pk == job.pk and running.attempt.question_id != "Q07"
+    reject_original()
+    job.refresh_from_db()
+    assert job.status == "cancelled" and not job.token
+    assert not db.WrongItem.objects.get().generation_token
+    candidate(flow, 12)
+    assert online.enqueue(latest).status == "queued"
+    replacement = online.claim()
+    online.execute(running, flow)
+    assert db.WrongItem.objects.get().generation_token == replacement.token
+    online.execute(replacement, flow)
+    job.refresh_from_db()
+    assert job.status == "done" and job.assignment_id
+    assert db.Attempt.objects.count() == 2
+
+
+def test_lost_wrong_token_never_finishes_done(flow):
+    online.enqueue(db.Attempt.objects.get(pk="a0"))
+    job = online.claim()
+    db.WrongItem.objects.update(generation_token="replacement")
+    online.execute(job, flow)
+    job.refresh_from_db()
+    assert job.status == "cancelled" and not flow.llm.calls
+    assert db.WrongItem.objects.get().generation_token == "replacement"

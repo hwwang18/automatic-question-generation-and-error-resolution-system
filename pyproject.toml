@@ -8,5 +8,4 @@ requires-python = ">=3.12"
 pythonpath = ["."]
 testpaths = ["tests"]
 DJANGO_SETTINGS_MODULE = "config.settings"
-django_debug_mode = true
 addopts = "-q"

@@ -453,10 +453,7 @@ def resolve_review_task_action(student_id: str, class_id: str, task_id: int) -> 
     if ready is None:
         return {"action": "conflict", "message": "此复习任务已失效或尚未开放"}
     if ready != task:
-        if ready.round_no == task.round_no:
-            return {"action": "conflict", "message": "请先完成该错题的上一任务"}
-        # 到期回访沿用未完成的前轮入口，只启动最早任务。
-        task = ready
+        return {"action": "conflict", "message": "请先完成该错题的上一任务"}
     if task.assignment and open_assignments(task.wrong).filter(pk=task.assignment_id).exists():
         return {"action": "assignment", "question_id": task.assignment.question_id}
     source = source_attempt(task.wrong)

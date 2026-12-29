@@ -30,6 +30,7 @@ from app.core.schemas import (
 )
 from app.core.trace import NullTraceLogger, utcnow
 from app.core.validator import DeterministicQuestionValidator
+from app.parsers.normalize import normalize_text, normalize_with_map
 
 A2_PROMPT_VERSION = "A2_v2"
 A2_VARIANT_PROMPT_VERSION = "A2V_v2"
@@ -82,6 +83,24 @@ def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None, li
     return "\n".join(lines)
 
 
+def _anchor_excerpts(kp, blocks):
+    """Return complete raw quotes, including normalized matches with layout whitespace."""
+    for block in blocks:
+        for anchor in kp.sources:
+            if (not anchor.is_student_ready or (anchor.document_id, anchor.page, anchor.block_id)
+                    != (block.document_id, block.page, block.block_id)):
+                continue
+            quote = anchor.quote.strip()
+            if quote and quote in block.raw_text:
+                yield block, quote
+            elif anchor.match == "normalized":
+                norm, offsets = normalize_with_map(block.raw_text)
+                target = normalize_text(quote)
+                start = norm.find(target)
+                if target and start >= 0:
+                    yield block, block.raw_text[offsets[start]:offsets[start + len(target) - 1] + 1]
+
+
 class DefaultQuestionAuthor:
     """批量出题 + 四轴变式。"""
 
@@ -117,7 +136,8 @@ class DefaultQuestionAuthor:
                 decisions.append({"kp_id": kp.kp_id, "stage": "authoring",
                                   "status": "skipped", "reason": reason})
 
-        if not blocks or not _source_text(blocks, kp) or n <= 0:
+        excerpts = list(_anchor_excerpts(kp, blocks))
+        if not excerpts or n <= 0:
             skip("no_source")
             return []
 
@@ -129,11 +149,21 @@ class DefaultQuestionAuthor:
             source = _source_text(blocks, kp, limit)
             candidate = self._build_generation_prompt(kp, blocks, n, source=source)
             if fits_request(llm, _A2_SYSTEM_PROMPT, candidate, 0.8):
-                if source:
+                if any(quote in source for _, quote in excerpts):
                     prompt = candidate
                 low = limit + 1
             else:
                 high = limit - 1
+        if prompt is None:
+            # A centered window can cut the end of a long quote or omit a later block.
+            for block, quote in excerpts:
+                source = f"[第{block.page}页/{block.block_id}] {quote}"
+                if len(source) > MAX_SOURCE_CHARS:
+                    continue
+                candidate = self._build_generation_prompt(kp, blocks, n, source=source)
+                if fits_request(llm, _A2_SYSTEM_PROMPT, candidate, 0.8):
+                    prompt = candidate
+                    break
         if prompt is None:
             skip("prompt_budget_exceeded")
             return []

@@ -57,7 +57,7 @@ def test_orm_stale_run_cannot_commit_or_save_blocks():
     from app.db import models as db
     from app.core.schemas import ParseReport
     from app.worker.runner import DjangoBuildJobStore
-    user = get_user_model().objects.create_user(username="build-test")
+    user = get_user_model().objects.create_user(username="build-test", password="BuildFixture!82")
     course = db.Course.objects.create(name="course")
     classroom = db.Classroom.objects.create(class_id="c", course=course, name="class", teacher=user)
     doc = db.Document.objects.create(document_id="doc", classroom=classroom, course=course, file_type="pptx", original_name="a.pptx", stored_path="a", uploaded_by=user)

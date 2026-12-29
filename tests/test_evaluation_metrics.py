@@ -36,10 +36,10 @@ def isolated_runtime(settings, tmp_path):
 
 def make_world(class_name="class-a", student_name="student-a", *, course=None):
     teacher = db.User.objects.create_user(
-        username=f"teacher-{class_name}", password="x", role="teacher"
+        username=f"teacher-{class_name}", password="MetricFixture!91", role="teacher"
     )
     student = db.User.objects.create_user(
-        username=student_name, password="x", role="student"
+        username=student_name, password="MetricFixture!91", role="student"
     )
     course = course or db.Course.objects.create(id=f"course-{class_name}", name="course")
     classroom = db.Classroom.objects.create(
@@ -522,7 +522,7 @@ def test_disabling_publication_cancels_running_execution():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_full_build_persists_extraction_a2_and_publication(settings, tmp_path, monkeypatch):
+def test_full_build_persists_extraction_a2_and_publication(demo_mode, settings, tmp_path, monkeypatch):
     from django.core.files.uploadedfile import SimpleUploadedFile
     from django.core.management import call_command as call
     from tests.test_course_pipeline import QUOTE, choice, content

@@ -9,7 +9,7 @@ MANAGE = "/teacher/classes/cls_01/manage/"
 
 
 @pytest.fixture
-def teacher(client):
+def teacher(demo_mode, client):
     call_command("seed_demo", verbosity=0)
     client.force_login(User.objects.get(username="t01"))
     return client

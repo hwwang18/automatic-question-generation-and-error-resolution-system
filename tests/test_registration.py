@@ -10,7 +10,7 @@ DATA = dict(username="newuser", display_name="测试用户", password1="Example7
 
 
 @pytest.fixture(autouse=True)
-def seed():
+def seed(demo_mode):
     call_command("seed_demo", verbosity=0)
 
 

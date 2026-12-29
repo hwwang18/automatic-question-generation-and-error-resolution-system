@@ -14,7 +14,7 @@ from app.modules.resolver import DefaultReviewAndReportService
 
 
 @pytest.fixture
-def course(db):
+def course(demo_mode, db):
     call_command("seed_demo", stdout=StringIO())
     kp = models.KnowledgePoint.objects.create(kp_id="K07", course_id="c1",
         classroom_id="cls_01", title="过拟合", summary="训练与验证表现不一致",

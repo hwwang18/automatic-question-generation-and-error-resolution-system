@@ -86,7 +86,10 @@ def invalidate_questions(ids):
     tasks = db.ReviewTask.objects.filter(status="pending").filter(
         Q(assignment__question_id__in=ids) | Exists(sources.filter(attempt__question_id__in=ids,
             attempt__question__evidence__document_id=OuterRef("document_id"))))
-    related = jobs.filter(Q(attempt__question_id__in=ids) | Q(review_task__in=tasks))
+    # One lease per wrong/cycle: fence all work sharing the invalidated
+    # synchronous token, including jobs based on another source in this cycle.
+    related = jobs.filter(Q(attempt__question_id__in=ids) | Q(review_task__in=tasks)
+                          | Exists(sources.filter(attempt__question_id__in=ids)))
     db.WrongItem.objects.filter(generation_token__in=related.exclude(token="").values("token")).update(
         generation_token="", generation_until=None)
     related.update(status="cancelled", message="题目已退回，请返回错题本。", token="", lease_until=None)

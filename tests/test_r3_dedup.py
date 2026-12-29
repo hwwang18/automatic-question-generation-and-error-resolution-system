@@ -17,7 +17,7 @@ STEM = "A model performs well in training but poorly on validation. What is this
 
 
 @pytest.fixture
-def setup(settings, tmp_path, monkeypatch):
+def setup(demo_mode, settings, tmp_path, monkeypatch):
     settings.COURSEWARE_ROOT = tmp_path / "courseware"
     settings.TRACE_DIR = tmp_path / "trace"
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]

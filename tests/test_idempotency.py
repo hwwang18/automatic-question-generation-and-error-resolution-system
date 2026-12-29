@@ -57,7 +57,7 @@ def test_cross_class_submission_cannot_create_attempt(course):
     assert not models.Attempt.objects.filter(pk="foreign").exists()
 
 
-def test_simultaneous_same_attempt_is_saved_once(transactional_db, monkeypatch):
+def test_simultaneous_same_attempt_is_saved_once(demo_mode, transactional_db, monkeypatch):
     call_command("seed_demo", stdout=StringIO())
     kp = models.KnowledgePoint.objects.create(kp_id="K07", course_id="c1",
         classroom_id="cls_01", title="过拟合", summary="训练与验证表现不一致",

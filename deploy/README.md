@@ -4,6 +4,8 @@
 
 1. 安装 Python 3.12、Caddy 后，检出仓库并运行 `bash /srv/courseware/repo/deploy/setup_ubuntu.sh`。确保运行脚本的用户有权限创建虚拟环境和安装依赖，服务用户可读取仓库和虚拟环境。
 2. 复制 `deploy/.env.example` 到 `/srv/courseware/.env`，填写随机密钥、实际主机名或 IP、对应的 HTTPS CSRF 来源、模型配置。删除 DEMO_PASSWORD，明确 DJANGO_DEBUG=false，DJANGO_SECRET_KEY 至少 50 个随机字符。LLM_MODE=api 时必须替换密钥占位值。例如用 `python3 -c 'import secrets; print(secrets.token_urlsafe(64))'` 生成密钥。设置 `sudo chown root:www-data /srv/courseware/.env && sudo chmod 640 /srv/courseware/.env`。勿提交或公开该文件。`DJANGO_DB_PATH`、`DJANGO_STATIC_ROOT` 保持为绝对路径。
+   安装脚本以 www-data 验证虚拟环境能导入 Django、执行 Gunicorn。已有环境若权限不符，先修复目录遍历与读取权限，勿授予服务用户写入虚拟环境的权限。
+
 3. 以下每条命令均使用服务相同的工作目录、用户和 systemd EnvironmentFile；不依赖当前 shell 的变量。生产禁止 seed_demo。先检查配置，空库迁移后交互创建管理员，禁止跳过密码校验。已有管理员时省略创建。任何检查失败均停止发布。
 
    ```bash
@@ -23,6 +25,8 @@
    ```
 
    db.0010 增加首次改密标记，存量默认关闭。从 0009 升级时先执行 manage check_admin_access 并备份，迁移后用新版复查。确认 data、uploads、traces、logs 为 0750，三服务 UMask=0027。
+   管理员预检只能排除禁用、权限不足或设置为不可用密码的账号，不能从散列验证旧密码强度。升级前确认有可用管理员，升级后在维护窗口以生产配置通过 HTTPS 登录 /admin/ 并核实教师创建权限，再开放业务。若因旧口令被拒，授权运维在同一服务环境交互执行 `manage changepassword <管理员用户名>`（替换占位符），通过私密渠道交付新强密码，再次预检及实登。不要把密码放进命令行或日志。
+
 4. 将 `deploy/Caddyfile` 复制到 `/etc/caddy/Caddyfile`，把 `{$SITE_ADDRESS}` 改为与 `DJANGO_ALLOWED_HOSTS` 和 `DJANGO_CSRF_TRUSTED_ORIGINS` 相符的实际域名或 IP。默认 `tls internal` 需要在访问设备上安全安装并信任 Caddy 内部 CA；如用公网证书，按实际域名和 Caddy 文档配置。验证并启动：
 
    ```bash

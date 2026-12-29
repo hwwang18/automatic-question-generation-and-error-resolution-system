@@ -64,7 +64,7 @@ def test_collectstatic_publishes_verified_htmx(tmp_path):
 
 
 @pytest.mark.django_db
-def test_queued_job_poll_uses_local_htmx_and_updates(client):
+def test_queued_job_poll_uses_local_htmx_and_updates(demo_mode, client):
     call_command("seed_demo", verbosity=0)
     teacher = models.User.objects.get(pk="t01")
     client.force_login(teacher)
@@ -103,7 +103,7 @@ def test_queued_job_poll_uses_local_htmx_and_updates(client):
 
 
 @pytest.fixture
-def student_question(db):
+def student_question(demo_mode, db):
     call_command("seed_demo", verbosity=0)
     kp = models.KnowledgePoint.objects.create(
         kp_id="K07", course_id="c1", classroom_id="cls_01", title="过拟合",
