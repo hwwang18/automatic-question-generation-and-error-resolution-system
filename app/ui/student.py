@@ -3,26 +3,27 @@
 from __future__ import annotations
 
 import uuid
-import time
 
 from urllib.parse import urlencode
 
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.db.models import F
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from app.auth.permissions import auth_service, current_account, student_required
 from app.core.fsm import InvalidTransition
-from app.core.llm import LLMError, MockLLM, build_llm_client
 from app.core.orchestrator import (
     CONTINUE_INTENT, submission_orchestrator, open_assignments, session_count,
 )
 from app.core.schemas import StudentQuestionView, PolicyConfig
 from app.db import models as db
 from app.services.publication import disabled_ids, published_questions, version
+from app.services.review_plan import active_plan, create_plan, source_attempt, task_status
 from app.modules.resolver import review_service, ReviewConflict
 
 _WRONG_STATE_LABELS = {
@@ -650,9 +651,8 @@ def continue_wrong(request, class_id, wrong_id):
     if version(_resolve_doc_id(item.kp)) is None:
         return HttpResponse("课件已停用，历史作答仍可查看。", status=409)
     from_plan = request.GET.get("intent") == "plan"
-    if from_plan and item.state != "PENDING":
-        # 旧计划不能把练习隐式升级为恢复、顽固再测或回访。
-        return redirect("student_wrong_book", class_id=class_id)
+    if from_plan:
+        return redirect("student_review", class_id=class_id)
     available = open_assignments(item).first()
     if available:
         return redirect("student_question", class_id=class_id, q_id=available.question_id)
@@ -665,7 +665,7 @@ def continue_wrong(request, class_id, wrong_id):
     if item.state == "RESOLVED":
         response["Location"] += "?revisit=1"
     else:
-        intent = "plan" if from_plan else CONTINUE_INTENT[item.state]
+        intent = CONTINUE_INTENT[item.state]
         response["Location"] += "?" + urlencode({"intent": intent})
     return response
 
@@ -675,16 +675,22 @@ def continue_wrong(request, class_id, wrong_id):
 def review(request, class_id):
     account = current_account(request)
     classroom = auth_service.get_authorized_class(account, class_id)
-    report = db.ReviewReport.objects.filter(student_id=account.user_id,
-        classroom_id=class_id).first()
-    plan = getattr(report, "plan", None)
+    reports = db.ReviewReport.objects.filter(student_id=account.user_id, classroom_id=class_id)
+    report = reports.filter(summary__attempts__gt=0).first() or reports.first()
+    plan = active_plan(account.user_id, class_id) or getattr(report, "plan", None)
     if report and not plan:  # 迁移前的历史计划没有 report 外键
         plan = db.ReviewPlan.objects.filter(student_id=account.user_id,
             classroom_id=class_id, report__isnull=True).first()
     done = session_count(account.user_id, class_id)
+    tasks = [] if not plan else list(plan.tasks.select_related("wrong__kp", "plan"))
+    now = timezone.now()
+    for task in tasks:
+        task.display_status = task_status(task, task.wrong)
+        task.ready = task.display_status == "pending" and task.available_at <= now
     return render(request, "student/review.html", {
         "classroom": classroom, "report": report, "plan": plan, "done": done,
-        "limit": PolicyConfig().session_max_questions,
+        "limit": PolicyConfig().session_max_questions, "tasks": tasks,
+        "remaining": sum(task.display_status == "pending" for task in tasks),
     })
 
 
@@ -694,20 +700,52 @@ def generate_review(request, class_id):
     account = current_account(request)
     auth_service.get_authorized_class(account, class_id)
     try:
-        llm = build_llm_client()
-    except LLMError:
-        llm = MockLLM()
-    if hasattr(llm, "deadline"):
-        llm.deadline = time.monotonic() + 30
-    try:
         review_service.build_student_review(student_id=account.user_id,
-            class_id=class_id, llm=llm)
+            class_id=class_id)
     except ReviewConflict:
         pass  # 并发请求已经生成这批作答的报告，直接展示已提交结果。
-    finally:
-        if hasattr(llm, "close"):
-            llm.close()
     return redirect("student_review", class_id=class_id)
+
+
+@student_required
+@require_POST
+def replan_review(request, class_id):
+    account = current_account(request)
+    auth_service.get_authorized_class(account, class_id)
+    with transaction.atomic():
+        db.ClassMembership.objects.filter(student_id=account.user_id,
+            classroom_id=class_id).update(student_id=F("student_id"))
+        report = db.ReviewReport.objects.filter(student_id=account.user_id,
+            classroom_id=class_id, summary__attempts__gt=0).first()
+        if report:
+            policy = PolicyConfig()
+            ranked, _ = review_service.rank_student(account.user_id, class_id, policy)
+            create_plan(report, ranked, policy, link_report=False)
+    return redirect("student_review", class_id=class_id)
+
+
+@student_required
+@require_POST
+def start_review_task(request, class_id, task_id):
+    account = current_account(request)
+    auth_service.get_authorized_class(account, class_id)
+    task = db.ReviewTask.objects.select_related("plan", "wrong", "assignment").filter(
+        pk=task_id, plan__student_id=account.user_id, plan__classroom_id=class_id,
+    ).first()
+    if task is None:
+        raise Http404("复习任务不存在")
+    if task_status(task, task.wrong) != "pending" or task.available_at > timezone.now():
+        return HttpResponse("此复习任务已失效或尚未开放", status=409)
+    if task.assignment and open_assignments(task.wrong).filter(pk=task.assignment_id).exists():
+        return redirect("student_question", class_id=class_id, q_id=task.assignment.question_id)
+    source = source_attempt(task.wrong)
+    if source and source.question.evidence.get("document_id") == task.document_id:
+        result = submission_orchestrator.complete_followup(attempt_id=source.pk,
+            student_id=account.user_id, class_id=class_id,
+            intent=CONTINUE_INTENT[task.wrong.state], review_task_id=task.pk)
+        if result.next_variant:
+            return redirect("student_question", class_id=class_id, q_id=result.next_variant.q_id)
+    return HttpResponse("暂未分配到变式，请返回复习计划稍后重试", status=409)
 
 
 urlpatterns = [
@@ -726,4 +764,7 @@ urlpatterns = [
     path("classes/<str:class_id>/review/", review, name="student_review"),
     path("classes/<str:class_id>/review/generate/", generate_review,
          name="student_generate_review"),
+    path("classes/<str:class_id>/review/replan/", replan_review, name="student_replan_review"),
+    path("classes/<str:class_id>/review/tasks/<int:task_id>/start/", start_review_task,
+         name="student_start_review_task"),
 ]

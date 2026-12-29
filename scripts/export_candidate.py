@@ -22,6 +22,11 @@ def export() -> Path:
                     or source.resolve(strict=True) != source or not source.is_file()):
                 raise ValueError(f"Unsafe candidate path: {name}")
             data = source.read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest and b"\r\n" in data:
+                # Git may check out tracked text with CRLF on Windows.
+                canonical = data.replace(b"\r\n", b"\n")
+                if hashlib.sha256(canonical).hexdigest() == digest:
+                    data = canonical
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f"Candidate changed: {name}")
             target = output / name

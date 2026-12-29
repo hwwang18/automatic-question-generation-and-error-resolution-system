@@ -581,6 +581,8 @@ class ReviewReport(models.Model):
 
 
 class ReviewPlan(models.Model):
+    executable = models.BooleanField(default=False)
+    superseded = models.BooleanField(default=False)
     report = models.OneToOneField(ReviewReport, on_delete=models.CASCADE, null=True, related_name="plan")
     plan_id = models.CharField(primary_key=True, max_length=64, editable=False)
     student = models.ForeignKey(
@@ -596,6 +598,27 @@ class ReviewPlan(models.Model):
         ordering = ["-created_at"]
         verbose_name = "复习计划"
         verbose_name_plural = "复习计划"
+
+
+class ReviewTask(models.Model):
+    plan = models.ForeignKey(ReviewPlan, on_delete=models.CASCADE, related_name="tasks")
+    wrong = models.ForeignKey(WrongItem, on_delete=models.PROTECT)
+    cycle_no = models.PositiveIntegerField()
+    round_no = models.PositiveSmallIntegerField()
+    position = models.PositiveSmallIntegerField()
+    document_id = models.CharField(max_length=64)
+    publication_version = models.PositiveIntegerField()
+    available_at = models.DateTimeField()
+    status = models.CharField(max_length=12, default="pending")
+    assignment = models.OneToOneField(VariantAssignment, null=True, on_delete=models.PROTECT)
+    completed_attempt = models.OneToOneField(Attempt, null=True, on_delete=models.PROTECT)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ("position",)
+        constraints = [
+            models.UniqueConstraint(fields=["plan", "position"], name="unique_review_task_position"),
+        ]
 
 
 class ClassReport(models.Model):

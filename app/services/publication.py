@@ -45,6 +45,8 @@ def set_publication(class_id, document_id, enabled):
         return
     if enabled:
         return
+    db.ReviewTask.objects.filter(plan__classroom_id=class_id,
+        document_id=document_id, status="pending").update(status="invalid")
     db.VariantAssignment.objects.filter(
         wrong__classroom_id=class_id, question__evidence__document_id=document_id,
         consumed=False, revoked=False,

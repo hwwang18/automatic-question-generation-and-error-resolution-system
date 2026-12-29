@@ -180,6 +180,7 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = int(
 # LLM 运行参数（DeepSeek JSON 模式）
 # ---------------------------------------------------------------------------
 LLM_MODE = os.environ.get("LLM_MODE", "auto")  # auto | api | mock
+REVIEW_REVISIT_DAYS = max(0, int(os.environ.get("REVIEW_REVISIT_DAYS", "7")))
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")

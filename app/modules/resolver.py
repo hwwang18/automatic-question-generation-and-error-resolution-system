@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from app.db.blocks import block_store
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -13,9 +12,10 @@ from app.core.anchors import DefaultAnchorLocator
 from app.core.aggregate import class_weakness, student_weakness
 from app.core.ids import new_id
 from app.core.schemas import (
-    ClassReport, PolicyConfig, ReviewPlan, ReviewReport, ReviewRound,
+    ClassReport, PolicyConfig, ReviewPlan, ReviewReport,
 )
 from app.db import models as db
+from app.services.review_plan import active_plan, create_plan, task_status
 
 
 AXIS_ORDER = ("representation", "context", "distractor", "reverse")
@@ -54,77 +54,84 @@ class ReviewConflict(Exception):
 
 
 class DefaultReviewAndReportService:
+    @staticmethod
+    def rank_student(student_id, class_id, policy, *, attempts=None, items=None):
+        if items is None:
+            items = db.WrongItem.objects.filter(student_id=student_id, classroom_id=class_id)
+        if attempts is None:
+            attempts = db.Attempt.objects.filter(student_id=student_id,
+                classroom_id=class_id).select_related("question")
+        kps = {kp.pk: kp for kp in db.KnowledgePoint.objects.filter(classroom_id=class_id)}
+        ranked = student_weakness(items,
+            [SimpleNamespace(kp_id=a.question.kp_id, is_correct=a.is_correct,
+                             created_at=a.created_at) for a in attempts], kps, policy)
+        return ranked, kps
+
     def build_student_review(self, *, student_id: str, class_id: str,
-                             policy: PolicyConfig | None = None, llm):
+                             policy: PolicyConfig | None = None, llm=None):
         policy = policy or PolicyConfig()
         classroom = db.Classroom.objects.get(pk=class_id,
             memberships__student_id=student_id)
         items = list(db.WrongItem.objects.filter(student_id=student_id,
             classroom_id=class_id))
         attempts = list(db.Attempt.objects.filter(student_id=student_id,
-            classroom_id=class_id).select_related("question__kp"))
+            classroom_id=class_id).select_related("question").order_by("-created_at", "-pk"))
         # 新增作答 = 尚未被任何复盘计入的作答。用显式外键而非时间戳比较，
         # 避免同一微秒撞车导致新作答被漏算（见 Attempt.reviewed_in）。
         session_attempts = [a for a in attempts if a.reviewed_in_id is None]
-        kps = {kp.pk: kp for kp in db.KnowledgePoint.objects.filter(classroom_id=class_id)}
-        ranked = student_weakness(items,
-            [SimpleNamespace(kp_id=a.question.kp_id, is_correct=a.is_correct,
-                             created_at=a.created_at) for a in attempts], kps, policy)
+        if not session_attempts:
+            previous = db.ReviewReport.objects.filter(student_id=student_id,
+                classroom_id=class_id, summary__attempts__gt=0).order_by("-generated_at", "-pk").first()
+            plan = active_plan(student_id, class_id) or getattr(previous, "plan", None)
+            return (
+                ReviewReport.model_validate(dict(
+                    report_id=previous.pk, student_id=student_id, course_id=previous.course_id,
+                    class_id=class_id, generated_at=previous.generated_at, summary=previous.summary,
+                    weak_kps=previous.weak_kps, narrative_md=previous.narrative_md,
+                )) if previous else None,
+                self._plan_schema(plan) if plan else None,
+            )
+        ranked, kps = self.rank_student(student_id, class_id, policy,
+            attempts=attempts, items=items)
         counts = {state: sum(item.state == state for item in items)
                   for state in ("PENDING", "BLOCKED", "STUBBORN", "RESOLVED")}
         summary = dict(attempts=len(session_attempts),
                        wrong=sum(not a.is_correct for a in session_attempts),
                        wrong_items=len(items), **counts)
-        rounds = self._plan_rounds(ranked, policy)
-        plan = ReviewPlan(plan_id=new_id(), student_id=student_id, class_id=class_id,
-                          rounds=rounds, estimate_min=sum(r.count for r in rounds) * 2)
         report_id = new_id()
-        narrative = self._narrative(summary, ranked,
-                                    self._verified_mistakes(session_attempts, kps), llm, report_id)
+        narrative = self._narrative(summary, ranked, self._verified_mistakes(session_attempts, kps))
         report = ReviewReport(report_id=report_id, student_id=student_id,
             course_id=classroom.course_id, class_id=class_id,
             generated_at=datetime.now(timezone.utc), summary=summary,
             weak_kps=ranked, narrative_md=narrative)
         with transaction.atomic():
-            db.ReviewReport.objects.create(report_id=report.report_id, student_id=student_id,
+            row = db.ReviewReport.objects.create(report_id=report.report_id, student_id=student_id,
                 course_id=report.course_id, classroom_id=class_id,
                 generated_at=report.generated_at, summary=summary, weak_kps=ranked,
                 narrative_md=narrative)
-            db.ReviewPlan.objects.create(plan_id=plan.plan_id, student_id=student_id,
-                report_id=report.report_id,
-                classroom_id=class_id, rounds=[r.model_dump() for r in rounds],
-                estimate_min=plan.estimate_min)
-            if session_attempts:
-                linked = db.Attempt.objects.filter(
-                    reviewed_in__isnull=True, pk__in=[a.pk for a in session_attempts]
-                ).update(reviewed_in_id=report.report_id)
-                if linked != len(session_attempts):
-                    raise ReviewConflict
-        return report, plan
+            linked = db.Attempt.objects.filter(
+                reviewed_in__isnull=True, pk__in=[a.pk for a in session_attempts]
+            ).update(reviewed_in_id=report.report_id)
+            if linked != len(session_attempts):
+                raise ReviewConflict
+            plan = active_plan(student_id, class_id)
+            if not plan or not any(task_status(task, task.wrong) == "pending" for task in
+                                   plan.tasks.select_related("plan", "wrong").filter(status="pending")):
+                plan = create_plan(row, ranked, policy)
+        return report, self._plan_schema(plan)
 
     @staticmethod
-    def _plan_rounds(ranked: list[dict], policy: PolicyConfig) -> list[ReviewRound]:
-        budget = policy.session_max_questions
-        pending = [r for r in ranked if r.get("state") in ("PENDING", "BLOCKED", "STUBBORN")]
-        resolved = [r for r in ranked if r.get("state") == "RESOLVED"]
-        specs = [("消解轮：优先处理顽固和待消解知识点", pending, min(budget, max(0, len(pending) * 3))),
-                 ("巩固轮：复练已消解但错误较多的知识点", resolved[:2], min(4, max(0, budget - min(budget, len(pending) * 3)))),
-                 ("回访轮：隔几天回访已消解知识点", resolved[2:] or resolved[:1], 2)]
-        result = []
-        for number, (goal, rows, target) in enumerate(specs, 1):
-            count = min(target, budget) if rows else 0
-            budget -= count
-            result.append(ReviewRound(round=number, goal=goal,
-                kp_ids=[r["kp_id"] for r in rows],
-                wrong_ids=[r["wrong_id"] for r in rows if r.get("wrong_id")],
-                count=count))
-        return result
+    def _plan_schema(plan):
+        return ReviewPlan(plan_id=plan.pk, student_id=plan.student_id,
+            class_id=plan.classroom_id, rounds=plan.rounds, estimate_min=plan.estimate_min)
 
     @staticmethod
     def _verified_mistakes(attempts, kps: dict) -> list[dict]:
         locator = DefaultAnchorLocator()
         result = []
         seen = set()
+        source_cache = {}
+        options_cache = {}
         for attempt in attempts:
             if attempt.is_correct or attempt.question.kp_id in seen:
                 continue
@@ -132,35 +139,42 @@ class DefaultReviewAndReportService:
             evidence = question.evidence or {}
             if evidence.get("match") not in ("exact", "normalized"):
                 continue
-            blocks = block_store.load_source_blocks(evidence.get("document_id"), [evidence.get("page")])
+            source = (evidence.get("document_id"), evidence.get("page"))
+            if source not in source_cache:
+                source_cache[source] = block_store.load_source_blocks(source[0], [source[1]])
+            blocks = source_cache[source]
             quote = evidence.get("quote", "")
             anchor = locator.locate_quote(quote, blocks) if quote and blocks else None
             if not anchor or not anchor.is_student_ready:
                 continue
-            option = question.options.filter(option_id=attempt.answer).first()
-            if option is None or not option.why_wrong:
+            if question.pk not in options_cache:
+                options_cache[question.pk] = {
+                    option.option_id: option.why_wrong for option in question.options.all()
+                }
+            reason = options_cache[question.pk].get(attempt.answer)
+            if not reason:
                 continue
             result.append(dict(title=kps[question.kp_id].title,
-                reason=option.why_wrong, page=anchor.page, quote=anchor.quote))
+                reason=reason, page=anchor.page, quote=anchor.quote))
             seen.add(question.kp_id)
-        return result[:5]
+            if len(result) == 5:
+                break
+        return result
 
     @staticmethod
-    def _narrative(summary: dict, ranked: list[dict], mistakes: list[dict], llm, report_id: str) -> str:
-        # 模型只能补一句不含数字/引文的鼓励语；所有事实由下面的代码排版。
-        suggestions = ["按优先级逐项练习，做对合格变式后再回访。",
-                       "先对照课件核对错因，再尝试新的情境。",
-                       "复习时先回忆关键条件，再用原文检查理解。"]
-        intro = suggestions[0]
-        try:
-            raw = llm.generate_json(module="A4", prompt_version="A4_v2", run_id=f"review_{report_id}",
-                system_prompt="只返回 JSON 对象，index 为建议序号，从 0 开始。",
-                user_prompt=f"从这些建议中选择一句中性的复习提示：{suggestions}")
-            index = raw.get("index")
-            if type(index) is int and 0 <= index < len(suggestions):
-                intro = suggestions[index]
-        except (RuntimeError, ValueError, TypeError):
-            logging.getLogger(__name__).warning("复盘建议生成失败，使用固定建议")
+    def _narrative(summary: dict, ranked: list[dict], mistakes: list[dict]) -> str:
+        if summary["BLOCKED"]:
+            intro = "先回看阻塞知识点的课件依据，再尝试恢复练习。"
+        elif summary["STUBBORN"]:
+            intro = "先对照课件核对顽固错题的错因，再主动申请再测。"
+        elif summary["PENDING"]:
+            intro = "按薄弱度优先练习待消解知识点。"
+        elif summary["RESOLVED"]:
+            intro = "安排回访，检验已消解知识点能否在新情境中应用。"
+        else:
+            intro = "继续练习本班已开放的题目。"
+        if summary["attempts"] and not summary["wrong"]:
+            intro = "本轮全部答对。" + intro
         weak = "\n".join(
             f"- {r['title']}（{r['kp_id'][:12] + '…' if len(str(r['kp_id'])) > 18 else r['kp_id']}）："
             f"优先级 {r['weakness']:g}，错误 {r['total']} 次。"

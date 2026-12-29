@@ -149,7 +149,7 @@ def test_consecutive_reviews_count_only_new_attempts(course):
         class_id="cls_01", llm=MockLLM())
     assert (first.summary["attempts"], first.summary["wrong"]) == (1, 1)
     assert (second.summary["attempts"], second.summary["wrong"]) == (1, 0)
-    assert (third.summary["attempts"], third.summary["wrong"]) == (0, 0)
+    assert third.report_id == second.report_id
     assert second.weak_kps[0]["total"] == 1  # 历史薄弱度仍保留
 
 

@@ -283,8 +283,8 @@ class ReviewAndReportService(Protocol):
         student_id: str,
         class_id: str,
         policy: Optional[PolicyConfig] = None,
-        llm: LLMClient,
-    ) -> tuple[ReviewReport, ReviewPlan]:
+        llm: Optional[LLMClient] = None,
+    ) -> tuple[Optional[ReviewReport], Optional[ReviewPlan]]:
         ...
 
     def build_class_report(
