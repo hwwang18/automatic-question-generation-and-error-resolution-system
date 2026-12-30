@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from app.auth.permissions import current_account, teacher_required
@@ -14,6 +15,7 @@ from app.ui.teacher_views.common import is_htmx_request
 
 @teacher_required
 @require_GET
+@never_cache
 def job_status(request, class_id: str, job_id: str):
     account = current_account(request)
     htmx = is_htmx_request(dict(request.headers))

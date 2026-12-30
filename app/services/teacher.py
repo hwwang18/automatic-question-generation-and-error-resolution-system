@@ -74,6 +74,19 @@ def _build_progress_info(job: BuildJob) -> dict:
     percent = _STAGE_BASE_PERCENT.get(effective_stage, 8)
     stage_label = _STAGE_LABELS.get(job.status if job.status in ("failed", "interrupted", "succeeded") else effective_stage, raw_stage)
 
+    extracting_prog = diagnostics.get("extracting_progress")
+    if (
+        effective_stage == "extracting"
+        and isinstance(extracting_prog, dict)
+        and int(extracting_prog.get("total") or 0) > 0
+    ):
+        done = max(0, int(extracting_prog.get("done") or 0))
+        total = max(1, int(extracting_prog.get("total") or 1))
+        done = min(done, total)
+        percent = 25 + round(27 * done / total)
+        if job.status == "running":
+            stage_label = f"正在抽取知识点（{done}/{total} 个片段）"
+
     authoring_prog = diagnostics.get("authoring_progress")
     if (
         effective_stage == "authoring"

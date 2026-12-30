@@ -10,6 +10,7 @@ from django.http import (
     HttpResponseBadRequest,
 )
 from django.shortcuts import redirect, render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from app.auth.permissions import auth_service, current_account, teacher_required
@@ -26,6 +27,7 @@ from app.ui.teacher_views.common import _human_file_size, is_htmx_request
 
 @teacher_required
 @require_GET
+@never_cache
 def courseware(request, class_id: str):
     account = current_account(request)
     classroom = auth_service.get_authorized_class(account, class_id)

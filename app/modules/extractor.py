@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import bisect
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from app.core.budget import PromptBudgetExceeded, fits_request
 from app.core.interfaces import AnchorLocator, LLMClient
@@ -406,6 +406,7 @@ class DefaultKnowledgeExtractor:
         class_id: str,
         llm: LLMClient,
         locator: AnchorLocator,
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> tuple[list[KnowledgePoint], ExtractionMetrics]:
         return extract_knowledge_points(
             chunks,
@@ -417,6 +418,7 @@ class DefaultKnowledgeExtractor:
             course_name=self.course_name,
             dedup_threshold=self.dedup_threshold,
             run_id=self.run_id,
+            on_progress=on_progress,
         )
 
 
@@ -431,6 +433,7 @@ def extract_knowledge_points(
     course_name: str = "",
     dedup_threshold: float = 0.85,
     run_id: Optional[str] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[list[KnowledgePoint], ExtractionMetrics]:
     """从 SectionChunk 列表并发抽取知识点，返回去重后的 KnowledgePoint[] 与覆盖率统计。"""
     doc_id = chunks[0].document_id if chunks else ""
@@ -439,7 +442,10 @@ def extract_knowledge_points(
         return [], metrics
 
     chunks = [part for chunk in chunks for part in _budget_chunks(chunk, llm, course_name)]
-    metrics.total_sections = len(chunks)
+    total = len(chunks)
+    metrics.total_sections = total
+    if on_progress is not None:
+        on_progress(0, total)
 
     def _run(chunk: SectionChunk) -> _SectionOutcome:
         return _process_single_chunk(
@@ -450,11 +456,26 @@ def extract_knowledge_points(
             run_id=run_id,
         )
 
-    if max_workers > 1 and len(chunks) > 1:
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(chunks))) as pool:
-            outcomes = list(pool.map(_run, chunks))
+    if max_workers > 1 and total > 1:
+        outcomes: list[_SectionOutcome] = [None] * total  # type: ignore[list-item]
+        done = 0
+        with ThreadPoolExecutor(max_workers=min(max_workers, total)) as pool:
+            future_to_idx = {
+                pool.submit(_run, chunk): idx
+                for idx, chunk in enumerate(chunks)
+            }
+            for fut in as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                outcomes[idx] = fut.result()
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
     else:
-        outcomes = [_run(c) for c in chunks]
+        outcomes = []
+        for idx, c in enumerate(chunks, 1):
+            outcomes.append(_run(c))
+            if on_progress is not None:
+                on_progress(idx, total)
 
     all_candidates: list[_GroundedCandidate] = []
     for section, oc in enumerate(outcomes, 1):

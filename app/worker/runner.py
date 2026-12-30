@@ -464,19 +464,41 @@ class CourseBuildWorker:
 
             stage = "extracting"
             # 阶段 2：A1 知识点抽取（写事务外执行）
+            use_extract_progress = type(self.extractor) is DefaultKnowledgeExtractor
+            extract_init_diag = (
+                {"extracting_progress": {"done": 0, "total": len(chunks)}}
+                if use_extract_progress and chunks
+                else None
+            )
             self.store.update_job_progress(
-                task.job_id, status="running", progress_stage="extracting", run_token=task.run_token
+                task.job_id,
+                status="running",
+                progress_stage="extracting",
+                run_token=task.run_token,
+                diagnostics=extract_init_diag,
             )
             if isinstance(self.extractor, DefaultKnowledgeExtractor):
                 self.extractor.run_id = run_id
             client = (_build_client(self.llm, task)
                       if isinstance(self.store, DjangoBuildJobStore) else self.llm)
+
+            def _report_extracting_progress(done: int, total: int) -> None:
+                logger.info("知识点抽取进度 job=%s (%d/%d 个片段)", task.job_id, done, total)
+                self.store.update_job_progress(
+                    task.job_id,
+                    status="running",
+                    progress_stage="extracting",
+                    run_token=task.run_token,
+                    diagnostics={"extracting_progress": {"done": done, "total": total}},
+                )
+
             kps, metrics = self.extractor.extract_knowledge_points(
                 chunks,
                 course_id=task.course_id,
                 class_id=task.class_id,
                 llm=client,
                 locator=self.locator,
+                **({"on_progress": _report_extracting_progress} if use_extract_progress else {}),
             )
             active_kp_count = sum(kp.status == "active" for kp in kps)
             logger.info(

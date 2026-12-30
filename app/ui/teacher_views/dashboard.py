@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from django.shortcuts import render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
 from app.auth.permissions import current_account, teacher_required
@@ -13,11 +14,12 @@ from app.repositories.teacher import (
     latest_jobs_by_document,
 )
 from app.services.teacher import _build_progress_info, _get_controller
-from app.ui.teacher_views.common import _human_file_size
+from app.ui.teacher_views.common import _human_file_size, is_htmx_request
 
 
 @teacher_required
 @require_GET
+@never_cache
 def dashboard(request):
     account = current_account(request)
     ctx = _get_controller().get_dashboard_context(account)
@@ -106,6 +108,12 @@ def dashboard(request):
         enriched_cards[0] if enriched_cards else None,
     )
     ctx["recent_docs"] = recent_docs[:6]
+    ctx["has_active_jobs"] = any(
+        r["job"] and r["job"].status in ("queued", "running")
+        for r in ctx["recent_docs"]
+    )
     totals["students"] = len(student_ids)
     ctx["totals"] = totals
+    if is_htmx_request(dict(request.headers)) and request.GET.get("partial") == "1":
+        return render(request, "teacher/partials/dashboard_pipeline.html", ctx)
     return render(request, "teacher/dashboard.html", ctx)
