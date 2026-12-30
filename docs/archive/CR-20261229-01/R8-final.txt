@@ -1,0 +1,49 @@
+# R8 本地验收最终记录（隔离环境）
+
+日期：2026-12-30
+代码：`handoff/r1-20261229` @ `5b090f5` 加本地 R5/R6/R7/R8 改动（未提交、未上传）
+候选：`deploy/candidate.sha256`，200 项，按 LF 计算 SHA-256 为 `6ed2eba3ff4c52b199569a7e0b7124951d3c349d5f9bbd918fb5199fc2df5fed`
+环境：Ubuntu 24.04.4、Python 3.12.3、Django 5.2.20、pytest 9.2.0、Gunicorn 27.0.1、Firefox 148.0；自动化测试使用隔离临时 SQLite 与 Mock。
+
+## 自动化与修复
+
+- 新增验收测试：`tests/test_r8_acceptance.py` 8 项、`tests/test_r8_worker_counts.py` 1 项、`tests/test_r8_backup.py` 3 项；源目录全量 400 passed, 1 skipped。
+- 导出候选：`scripts/export_candidate.py` 校验 200 项；候选目录 check、makemigrations、空库迁移至 db.0009、migrate --check 通过；全量 400 passed, 1 skipped；候选自带浏览器脚本再次通过。
+- 发现并修复：Worker 完成日志使用提交前候选计数。真实 PDF 建库日志为 开放题=87/待复核=0，数据库与任务页为 86/1；`commit_build_results` 现返回最终计数，Worker 日志使用返回值。基线用例见 R8-before.txt，修复后相关 69 项通过。
+- 新增 `scripts/backup_database.py`：SQLite 在线备份、完整性/外键检查、0600 权限、拒绝覆盖/同路径；`deploy/setup_ubuntu.sh` 增加 backups 目录。
+- 新增 `scripts/r8_browser_acceptance.py`：隔离临时库、Mock、真实 Firefox/geckodriver、阻断公网代理；覆盖禁用 JS 表单、HTMX 轮询与权限隔离。
+
+## 真实浏览器（Firefox 148.0 headless）
+
+- 通过：匿名跳转；禁用 JavaScript 的登录与普通 POST 作答；仅本地 CSS/htmx/favicon；从页面发起 unpkg 请求被阻断；教师任务 HTMX 每 2 秒轮询，运行中更新，成功后显示“建库完成”并移除轮询；教师跨班 404；学生跨班 404 且本班正常；同班 s02 看不到 s01 历史。
+- 产物：`R8-browser/browser-acceptance.json`、`server.log`、`geckodriver.log`、`student-nojs-result.png`、`teacher-job-terminal.png`。导出候选目录中再次运行同一脚本也通过。
+
+## 隔离 Ubuntu 部署与恢复
+
+- 生产配置 `DJANGO_DEBUG=false`：check、makemigrations dry-run、空库迁移至 db.0009、migrate --check 通过；管理员预检在无管理员时失败、创建管理员后通过；seed_demo 与 collectstatic 通过；htmx 收集 SHA-256 一致；静态目录中课件/PDF/JSONL 数为 0。
+- Gunicorn 3 worker × 2 线程，自签 TLS：Secure CSRF Cookie、HTTPS 登录、教师跨班 404、学生访问教师页 403、Gunicorn 静态 404、私有上传 sentinel 不可经静态访问。
+- 4 个 parsing/extracting/authoring/committing running 任务经 Worker 启动恢复全部标为 interrupted，执行批次同步 interrupted；online_worker --once 正常。
+- SQLite 备份恢复：integrity_check=ok、foreign_key_check=[]，恢复后 migrate --check/check/check_admin_access/账号/任务/课件/上传均通过。
+- 真实样本库备份恢复：数据库、2 个上传文件、2 个 Trace 文件逐字节一致，恢复后 evaluate_course 输出完全相同。
+- 边界：本地 TLS 由 Gunicorn 自签证书模拟；正式 Caddy/HTTPS、systemd、跨机浏览器与目标路径仍待用户实机核验。
+
+## 真实模型（经用户 2026-12-30 授权）
+
+- 双格式建库：76 次 LLM 调用、66,063 tokens、项目估算 ¥0.132126；PPTX 26 KP/78 开放/0 待复核；PDF 29 KP/86 开放/1 待复核（冲突按规则）。
+- 在线讲解/变式：A3 + A2V 2 次调用、1,269 tokens、估算 ¥0.002538；反馈与变式持久化，变式 active。
+- 连通性探针：1 次、53 tokens、¥0.000106。
+- 合计：79 次 LLM 调用、67,385 tokens、项目估算约 ¥0.1348；实际账单以 DeepSeek 控制台为准。
+- 10 题人工复核表见 `R8-real-sample.md`；自动确定性校验通过，**人工语义签认待用户**。API 密钥未写入任何文件。
+
+## R4 本地负载观察（未关闭 P1-04）
+
+- 30 学生、6 Web 线程、2 在线消费者、15 秒模拟延迟：首页 P95 0.604 s、普通判分 P95 0.630 s、HTTP 失败 0/80；判分仍超过 500 ms 目标。
+
+## 仍未执行/未签认
+
+- 正式 Caddy/HTTPS、systemd 服务用户、跨机浏览器上传与 Worker 重启；
+- 服务器 P1-04 的 TC-P1-04-02 与 D5（至少三轮并填测试报告 §15）；
+- SYS-05 大样本性能、完整 SYS-06 分阶段压力与恢复；
+- 真实模型 10 题人工语义签认、实际 API 账单核对、成员交叉评审。
+
+未访问正式库、未提交、未上传。下一环节由用户进行实机核验与对抗审查。

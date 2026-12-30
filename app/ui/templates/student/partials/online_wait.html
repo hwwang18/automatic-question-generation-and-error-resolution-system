@@ -1,0 +1,7 @@
+<section role="status" aria-live="polite" class="surface"
+         hx-get="{{ status_url }}" hx-trigger="load delay:2s" hx-swap="outerHTML">
+  <h2>讲解生成中</h2>
+  <p>判分已保存。你可以继续练习，稍后从已做记录查看讲解。</p>
+  <a href="{{ status_url }}">刷新进度</a>
+  <a href="{% url 'student_practice' class_id %}">继续练习</a>
+</section>

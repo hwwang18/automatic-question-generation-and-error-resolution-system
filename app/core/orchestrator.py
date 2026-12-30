@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.db.models import Q
 from app.db.blocks import block_store
 from app.core.schemas import PolicyConfig
-from app.core.validator import normalize
+from app.core.fingerprints import fingerprint
 
 from django.db import IntegrityError, OperationalError, transaction
 from django.http import Http404
@@ -17,12 +17,14 @@ from django.http import Http404
 from app.core.anchors import DefaultAnchorLocator
 from app.core.fsm import InvalidTransition, wrong_fsm
 from app.core.ids import new_id
-from app.core.llm import LLMError, MockLLM, build_llm_client
+from app.core.llm import GuardedClient, LLMError, build_llm_client
 from app.core.schemas import (
     Attempt, Feedback, GradeResult, StudentQuestionView, SubmissionResponse,
     VariantAssignment, WrongEvent, WrongItem, WrongItemSource,
 )
 from app.db import models as db
+from app.services.publication import version
+from app.services.review_plan import HISTORICAL_STATUSES, attach_assignment, can_start, latest_source, task_status
 from app.modules.author import DefaultQuestionAuthor
 from app.modules.grader import grader_service
 from app.modules.resolver import variant_scheduler
@@ -56,6 +58,23 @@ def feedback_schema(row: db.Feedback) -> Feedback:
         degraded=row.degraded, instant_variant_q_id=row.instant_variant_id)
 
 
+# 自动反馈只为待消解项续题。手动请求仍须匹配数据库中的当前状态与轮次。
+CONTINUE_INTENT = {
+    "PENDING": "practice",
+    "BLOCKED": "recover",
+    "STUBBORN": "retest",
+    "RESOLVED": "revisit",
+}
+
+
+def _can_schedule(wrong, intent):
+    if wrong.state in ("PENDING", "BLOCKED") and wrong.variant_count >= wrong.max_variants:
+        return False
+    if intent in ("auto", "plan"):
+        return wrong.state == "PENDING"
+    return intent == CONTINUE_INTENT.get(wrong.state) and intent is not None
+
+
 def open_assignments(wrong):
     return db.VariantAssignment.objects.filter(wrong=wrong, cycle_no=wrong.cycle_no,
         consumed=False, revoked=False, question__status="active").select_related("question")
@@ -81,13 +100,15 @@ class DefaultSubmissionOrchestrator:
 
     def handle_submission(self, *, attempt_id: str, student_id: str,
                           class_id: str, q_id: str, selected_option: str,
-                          latency_s: float, variant_assignment_id: str | None = None) -> SubmissionResponse:
+                          latency_s: float, variant_assignment_id: str | None = None,
+                          publication_version: int = 0) -> SubmissionResponse:
         for retry in range(4):
             try:
                 result = self._handle_submission_once(
                     attempt_id=attempt_id, student_id=student_id,
                     class_id=class_id, q_id=q_id, selected_option=selected_option,
-                    latency_s=latency_s, variant_assignment_id=variant_assignment_id)
+                    latency_s=latency_s, variant_assignment_id=variant_assignment_id,
+                    publication_version=publication_version)
                 if result is None:
                     raise InvalidTransition("变式资料异常，已撤销。请从错题本继续。")
                 return result
@@ -101,7 +122,8 @@ class DefaultSubmissionOrchestrator:
     def _handle_submission_once(self, *, attempt_id: str, student_id: str,
                                 class_id: str, q_id: str, selected_option: str,
                                 latency_s: float,
-                                variant_assignment_id: str | None) -> SubmissionResponse | None:
+                                variant_assignment_id: str | None,
+                                publication_version: int) -> SubmissionResponse | None:
         if not math.isfinite(latency_s):
             raise ValueError("作答时间无效")
         if not attempt_id or len(attempt_id) > 64:
@@ -125,6 +147,9 @@ class DefaultSubmissionOrchestrator:
             if question_row is None:
                 raise Http404("题目不存在或无权访问")
             question = question_row.to_schema()
+            current_version = version(question.evidence.document_id, lock=True)
+            if current_version is None or current_version != publication_version:
+                raise InvalidTransition("课件已停用或投放状态已变化，请刷新题单。")
             if not question.evidence.is_student_ready and not variant_assignment_id:
                 raise InvalidTransition("题目出处尚未核实")
             assignment_row = None
@@ -135,6 +160,11 @@ class DefaultSubmissionOrchestrator:
                     question_id=q_id).first()
                 if assignment_row is None:
                     raise Http404("变式分配不存在或无权访问")
+                task = db.ReviewTask.objects.select_related("plan").filter(
+                    assignment=assignment_row).first()
+                if task and (task_status(task, assignment_row.wrong) != "pending"
+                             or task.available_at > timezone.now()):
+                    raise InvalidTransition("此复习任务已失效或尚未开放")
             elif question.variant_of is not None:
                 raise InvalidTransition("变式题必须通过有效分配提交")
             wrong_row = db.WrongItem.objects.select_for_update().filter(
@@ -180,6 +210,16 @@ class DefaultSubmissionOrchestrator:
             if assignment_row:
                 assignment_row.consumed = True
                 assignment_row.save(update_fields=["consumed"])
+                if task:
+                    db.ReviewTask.objects.filter(pk=task.pk, status="pending").update(
+                        status="completed", completed_attempt_id=attempt_id,
+                        completed_at=grade.attempt.created_at)
+            if transition and wrong_row:
+                pending = db.ReviewTask.objects.filter(wrong=wrong_row, status="pending")
+                if transition[1].type == "REOPEN":
+                    pending.exclude(cycle_no=transition[0].cycle_no).update(status="invalid")
+                elif transition[1].type == "RESOLVED":
+                    pending.filter(cycle_no=transition[0].cycle_no, round_no=1).update(status="skipped")
             return SubmissionResponse(grade=grade,
                 wrong_item=transition[0] if transition else previous)
 
@@ -220,17 +260,22 @@ class DefaultSubmissionOrchestrator:
             wrong_item=wrong_schema(wrong) if wrong else None)
 
     def complete_followup(self, *, attempt_id: str, student_id: str,
-                          class_id: str, revisit: bool = False) -> SubmissionResponse:
+                          class_id: str, revisit: bool = False,
+                          intent: str = "auto", review_task_id=None) -> SubmissionResponse:
         """在判分响应之后调用；所有模型请求均处于写事务之外。"""
         row = db.Attempt.objects.select_related("question__kp").filter(
             pk=attempt_id, student_id=student_id, classroom_id=class_id).first()
         if row is None:
             raise Http404("作答不存在或无权访问")
-        if row.is_correct:
+        revision = version(row.question.evidence.get("document_id"))
+        if row.is_correct or row.question.status not in HISTORICAL_STATUSES or revision is None:
             return self._response(row)
         wrong = db.WrongItem.objects.filter(student_id=student_id,
             classroom_id=class_id, kp_id=row.question.kp_id).first()
         if not wrong:
+            return self._response(row)
+        if review_task_id and not can_start(
+                review_task_id, wrong, row.question.evidence.get("document_id"), attempt_id=row.pk):
             return self._response(row)
         now = timezone.now()
         token = new_id()
@@ -242,67 +287,100 @@ class DefaultSubmissionOrchestrator:
             return self._response(row)
         wrong.generation_token = token
         try:
-            return self._generate(row, wrong, revisit)
+            return self._generate(row, wrong, "revisit" if revisit else intent, revision, review_task_id)
         finally:
             db.WrongItem.objects.filter(pk=wrong.pk, generation_token=token).update(
                 generation_token="", generation_until=None)
 
-    def _generate(self, row, wrong_row, revisit):
+    def _generate(self, row, wrong_row, intent, revision, review_task_id=None, *, online_job=None):
+        llm = self.llm or build_llm_client()
+        if self.llm is None and hasattr(llm, "deadline"):
+            remaining = (online_job.lease_until - timezone.now()).total_seconds() if online_job else 45
+            llm.deadline = time.monotonic() + min(45, remaining)
         try:
-            llm = self.llm or build_llm_client()
-            if self.llm is None and hasattr(llm, "deadline"):
-                llm.deadline = time.monotonic() + 45
-        except LLMError:
-            llm = MockLLM()
-        try:
-            return self._generate_with_client(row, wrong_row, revisit, llm)
+            return self._generate_with_client(row, wrong_row, intent, llm, revision, review_task_id, online_job)
         finally:
             if self.llm is None and hasattr(llm, "close"):
                 llm.close()
 
-    def _generate_with_client(self, row, wrong_row, revisit, llm):
+    def _generate_with_client(self, row, wrong_row, intent, llm, revision, review_task_id=None, online_job=None):
         question = row.question.to_schema()
+        def check():
+            if online_job:
+                from app.worker.online import check_lease
+                check_lease(online_job)
+            if version(question.evidence.document_id) != revision:
+                raise LLMError("课件已停用或投放状态已变化")
+
+        def publish(question, assignment_id):
+            view = StudentQuestionView.from_question(question, assignment_id)
+            if online_job:
+                from app.worker.online import finish_assignment
+                finish_assignment(online_job, assignment_id)
+            return view
+
+        llm = GuardedClient(llm, check)
         pages = [question.evidence.page]
         blocks = block_store.load_source_blocks(question.evidence.document_id, pages)
         feedback_row = db.Feedback.objects.filter(attempt=row).first()
+        if version(question.evidence.document_id) != revision:
+            return self._response(row)
         if feedback_row is None:
             feedback = grader_service.generate_feedback(attempt=attempt_schema(row),
                 question=question, source_blocks=blocks, llm=llm,
                 locator=self.locator)
             with transaction.atomic():
-                feedback_row, _ = db.Feedback.objects.get_or_create(attempt=row,
+                if online_job:
+                    check()
+                if (version(question.evidence.document_id, lock=True) != revision
+                        or not db.WrongItem.objects.filter(pk=wrong_row.pk,
+                            generation_token=wrong_row.generation_token).exists()):
+                    return self._response(row)
+                db.Feedback.objects.get_or_create(attempt=row,
                     defaults=dict(feedback_id=feedback.feedback_id,
                         misconception=feedback.misconception, why_wrong=feedback.why_wrong,
                         evidence=feedback.evidence.model_dump() if feedback.evidence else None,
                         contrast=feedback.contrast, hint=feedback.hint,
                         degraded=feedback.degraded))
+        if version(question.evidence.document_id) != revision:
+            return self._response(row)
         next_view = None
-        source = db.WrongItemSource.objects.filter(wrong=wrong_row,
-            cycle_no=wrong_row.cycle_no).order_by("-created_at", "-pk").first()
-        if (source and source.attempt_id == row.pk and
-                (wrong_row.state != "RESOLVED" or revisit)):
+        source = latest_source(wrong_row)
+        if source and source.attempt_id == row.pk and _can_schedule(wrong_row, intent):
             existing = open_assignments(wrong_row).first()
             if existing:
-                next_view = StudentQuestionView.from_question(existing.question.to_schema(),
-                    existing.pk)
+                with transaction.atomic():
+                    if online_job:
+                        check()
+                    if not db.WrongItem.objects.filter(
+                            pk=wrong_row.pk, generation_token=wrong_row.generation_token).exists():
+                        return self._response(row)
+                    if not open_assignments(wrong_row).filter(pk=existing.pk).exists():
+                        return self._response(row)
+                    if review_task_id is None or attach_assignment(review_task_id, wrong_row, existing):
+                        next_view = publish(existing.question.to_schema(), existing.pk)
             else:
-                next_view = self._create_variant(wrong_row, row, question, blocks, llm)
+                next_view = self._create_variant(wrong_row, row, question, blocks, llm, revision,
+                                                 publish, review_task_id, check if online_job else None)
         response = self._response(row)
         response.next_variant = next_view
         return response
 
-    def _create_variant(self, wrong_row, row, question, blocks, llm):
+    def _create_variant(self, wrong_row, row, question, blocks, llm, revision, publish,
+                        review_task_id=None, lease_check=None):
         kp = row.question.kp.to_schema()
-        seen = list(db.VariantAssignment.objects.filter(wrong=wrong_row,
-            cycle_no=wrong_row.cycle_no, revoked=False).select_related("question").order_by("created_at", "pk"))
-        stems = list(db.Question.objects.filter(kp_id=kp.kp_id,
-            variant_of__isnull=True).values_list("stem", flat=True))
-        stems.extend(db.VariantAssignment.objects.filter(wrong=wrong_row)
-                     .order_by("created_at", "pk").values_list("question__stem", flat=True))
-        axes = [a.question.variant_axis for a in seen]
-        if wrong_row.state in ("STUBBORN", "RESOLVED"):
-            axes = axes[len(axes) // 4 * 4:]
+        history = db.VariantAssignment.objects.filter(wrong__student_id=wrong_row.student_id)
+        stems = list(history.order_by("-created_at", "-pk")
+                     .values_list("question__stem", flat=True)[:20])
+        stems.reverse()
+        cycle = history.filter(wrong=wrong_row, cycle_no=wrong_row.cycle_no, revoked=False)
+        count = cycle.count()
+        take = count % 4 if wrong_row.state in ("STUBBORN", "RESOLVED") else min(count, 4)
+        axes = list(cycle.order_by("-created_at", "-pk")
+                    .values_list("question__variant_axis", flat=True)[:take])
         generated = None
+        if version(question.evidence.document_id) != revision:
+            return None
         if blocks:
             try:
                 generated = variant_scheduler.generate(kp=kp, blocks=blocks,
@@ -314,23 +392,38 @@ class DefaultSubmissionOrchestrator:
             except (LLMError, ValueError):
                 generated = None
         if generated is not None and (
-            generated.kp_id != kp.kp_id or generated.variant_of != question.q_id
+            generated.evidence.document_id != question.evidence.document_id
+            or generated.kp_id != kp.kp_id or generated.variant_of != question.q_id
             or generated.status != "active" or generated.type != "single_choice"
             or not trusted_source(row.question.kp, generated.evidence)
-            or normalize(generated.stem) in {normalize(stem) for stem in stems}
         ):
             generated = None
         with transaction.atomic():
-            # 先做条件写，旧请求不能把新的轮次标为 BLOCKED。
-            current = db.WrongItem.objects.filter(pk=wrong_row.pk,
+            if lease_check:
+                lease_check()
+            # Keep ownership until publication. SQLite starts this transaction IMMEDIATE.
+            locked = db.WrongItem.objects.select_for_update().filter(pk=wrong_row.pk,
                 cycle_no=wrong_row.cycle_no, state=wrong_row.state,
-                generation_token=wrong_row.generation_token)
-            if not current.update(generation_until=None, generation_token=""):
+                generation_token=wrong_row.generation_token).first()
+            if locked is None:
                 return None
-            locked = db.WrongItem.objects.get(pk=wrong_row.pk)
+            if version(question.evidence.document_id, lock=True) != revision:
+                return None
+            if review_task_id and not can_start(
+                    review_task_id, locked, question.evidence.document_id, attempt_id=row.pk):
+                return None
             existing = open_assignments(locked).first()
             if existing:
-                return StudentQuestionView.from_question(existing.question.to_schema(), existing.pk)
+                if review_task_id is not None and not attach_assignment(review_task_id, locked, existing):
+                    return None
+                return publish(existing.question.to_schema(), existing.pk)
+            if generated is not None:
+                # Check again under the write lock, including revoked and earlier cycles.
+                key = fingerprint(generated.stem)
+                originals = db.Question.objects.filter(kp_id=kp.kp_id, variant_of__isnull=True)
+                if (originals.filter(stem_fingerprint=key).exists()
+                        or history.filter(question__stem_fingerprint=key).exists()):
+                    generated = None
             if generated is None:
                 if locked.state == "PENDING":
                     item, event = wrong_fsm.mark_blocked(wrong_item=wrong_schema(locked),
@@ -351,7 +444,10 @@ class DefaultSubmissionOrchestrator:
             assignment = db.VariantAssignment.objects.create(assignment_id=new_id(),
                 wrong=locked, cycle_no=locked.cycle_no, question_id=generated.q_id,
                 kind=kind)
-        return StudentQuestionView.from_question(generated, assignment.pk)
+            if review_task_id is not None and not attach_assignment(review_task_id, locked, assignment):
+                transaction.set_rollback(True)
+                return None
+            return publish(generated, assignment.pk)
 
 
 submission_orchestrator = DefaultSubmissionOrchestrator()

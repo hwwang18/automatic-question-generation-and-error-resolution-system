@@ -43,16 +43,23 @@
       <div class="diag-card"><strong>知识点抽取</strong><br>有效 {{ job.diagnostics.active_kps }} 个 · 精确 {{ job.diagnostics.extraction.exact_count }} / 归一化 {{ job.diagnostics.extraction.normalized_count }}</div>
     {% endif %}
     {% if job.diagnostics.authoring %}
-      <div class="diag-card"><strong>出题校验</strong><br>开放 {{ job.diagnostics.authoring.active }} 道 · 待复核 {{ job.diagnostics.authoring.needs_review }} 道</div>
+      <div class="diag-card"><strong>出题校验</strong><br>去重前合格 {{ job.diagnostics.authoring.active }} 道 · 待复核 {{ job.diagnostics.authoring.needs_review }} 道</div>
     {% endif %}
   </div>
 
+  {% if job.diagnostics.fr13 %}
+    <p>{% if not job.active_question_count %}<strong>本次建库成功，新增开放题目 0 道。</strong>{% endif %}
+      重复拦截 {{ job.diagnostics.fr13.duplicates }} 道 · 冲突转待复核 {{ job.diagnostics.fr13.conflicts }} 道 · 跳过 {{ job.diagnostics.fr13.skipped }} 个知识点</p>
+  {% endif %}
   {% for attempt in job.diagnostics.history %}<p class="xs muted" style="margin:8px 0 0">此前构建 {{ forloop.counter }}（{{ attempt.failure.stage|default:"未知阶段" }}）：{{ attempt.failure.message|default:"已中断或结束" }}</p>{% endfor %}
   {% if job.diagnostics.failure %}<p class="xs muted" style="margin:8px 0 0">失败阶段：<strong>{{ job.diagnostics.failure.stage }}</strong></p>{% endif %}
   {% for warning in job.diagnostics.parse.warnings %}<p class="xs muted" style="margin:6px 0 0">解析提示：{{ warning }}</p>{% endfor %}
 
-  {% if should_poll %}
-    <p class="xs muted" style="margin:12px 0 0">后台正在处理课件与出题，进度将随阶段单调推进（每 2 秒自动刷新）……</p>
+  {% if publication_disabled %}
+    <p class="alert alert--info">课件已停用，暂不投放题目。请在课件列表重新启用后再重试。</p>
+    <a class="button button--secondary" href="{% url 'teacher_courseware' classroom.class_id %}">返回课件列表</a>
+  {% elif should_poll %}
+    <p class="xs muted" style="margin:12px 0 0">后台正在处理课件与出题，进度将随阶段单调推进（每 2 秒自动刷新）…… <a href="{% url 'teacher_job_status' classroom.class_id job.job_id %}">立即刷新</a></p>
   {% elif job.status == "succeeded" %}
     <p style="margin:14px 0 12px">建库完成：抽取知识点 <strong>{{ job.kp_count }}</strong> 个，已开放题目 <strong>{{ job.active_question_count }}</strong> 道，待复核 <strong>{{ job.needs_review_count }}</strong> 道。</p>
     <div class="action-row">

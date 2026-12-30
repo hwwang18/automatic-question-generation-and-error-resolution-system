@@ -48,7 +48,7 @@
           <td class="small">
             <div class="xs muted" style="margin-bottom:5px">知识点：<strong class="tabular">{{ row.kp_count }}</strong></div>
             <div class="action-row" style="gap:5px">
-              <a class="stat-link stat-link--ok xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=active">开放 {{ row.active_q }}</a>
+              <a class="stat-link stat-link--ok xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=active">{% if row.doc.publication_enabled %}开放{% else %}暂停投放{% endif %} {{ row.active_q }}</a>
               <a class="stat-link {% if row.needs_review_q %}stat-link--warn{% else %}stat-link--muted{% endif %} xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=needs_review">待复核 {{ row.needs_review_q }}</a>
               {% if row.rejected_q %}
                 <a class="stat-link stat-link--muted xs" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}&status=rejected">已停用 {{ row.rejected_q }}</a>
@@ -63,16 +63,29 @@
               {% endif %}
               <a class="button button--secondary button--sm" href="{% url 'teacher_questions' classroom.class_id %}?doc={{ row.doc.document_id }}">查看题目</a>
               <a class="button button--quiet button--sm" href="{% url 'teacher_download_document' classroom.class_id row.doc.document_id %}">下载</a>
-              {% if row.job and row.job.status in 'failed,interrupted' and row.job.retry_count < 3 %}
+              {% if row.doc.publication_enabled and row.job and row.job.status in 'failed,interrupted' and row.job.retry_count < 3 %}
                 <form class="inline-form" method="post" action="{% url 'teacher_retry_job' classroom.class_id row.job.job_id %}">
                   {% csrf_token %}
                   <button class="button button--secondary button--sm" type="submit">重试</button>
                 </form>
               {% endif %}
+              <form class="inline-form" method="post"
+                    action="{% url 'teacher_publication' classroom.class_id row.doc.document_id %}">
+                {% csrf_token %}
+                {% if row.doc.publication_enabled %}
+                  <input type="hidden" name="enabled" value="0">
+                  <button class="button button--danger button--sm" type="submit"
+                          onclick="return confirm('停用后将停止建库和出题，撤销未作答分配，保留历史。确定停用课件吗？')">停用课件</button>
+                {% else %}
+                  <span class="badge badge--failed">课件已停用</span>
+                  <input type="hidden" name="enabled" value="1">
+                  <button class="button button--secondary button--sm" type="submit">重新启用课件</button>
+                {% endif %}
+              </form>
               {% if row.active_q > 0 %}
                 <form class="inline-form" method="post"
                       action="{% url 'teacher_deactivate_document' classroom.class_id row.doc.document_id %}"
-                      onsubmit="return confirm('确定停用「{{ row.doc.original_name }}」下的 {{ row.active_q }} 道已开放题目吗？历史作答将保留，学生将不再收到这些题目。');">
+                      onsubmit="return confirm('确定停用「{{ row.doc.original_name|escapejs }}」下的 {{ row.active_q }} 道已开放题目吗？只撤回当前题目，后续仍可出题。');">
                   {% csrf_token %}
                   <button class="button button--danger button--sm" type="submit">停用题目</button>
                 </form>

@@ -2,9 +2,9 @@
 {% block title %}判分结果{% endblock %}
 {% block content %}
 <div class="page page--narrow">
-<p class="breadcrumb"><a href="{% url 'student_practice' class_id %}">章节练习</a><span>/</span>判分结果</p>
+<p class="breadcrumb"><a href="{% url 'student_practice' class_id %}{% if active_doc_filter %}?doc={{ active_doc_filter|urlencode }}{% endif %}">章节练习</a><span>/</span>判分结果</p>
 {% include "student/partials/grade.html" %}
-<div class="action-row"><a class="button button--secondary" href="{% url 'student_practice' class_id %}">继续练习</a>
+<div class="action-row"><a class="button button--secondary" href="{% url 'student_practice' class_id %}{% if active_doc_filter %}?doc={{ active_doc_filter|urlencode }}{% endif %}">继续练习</a>
 <a class="button button--quiet" href="{% url 'student_wrong_book' class_id %}">错题本</a></div>
 </div>
 {% endblock %}

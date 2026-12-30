@@ -1,0 +1,10 @@
+=== R8 R4 load observation (isolated) ===
+Command: LLM_MODE=mock RUN_R4_LOAD=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ... pytest -p django -o addopts= -p no:cacheprovider -s -q --tb=short tests/test_r4_load.py
+Environment: Ubuntu 24.04.4, Python 3.12.3, SQLite, isolated /tmp/r8-load database.
+
+R4_LOAD platform=Linux-6.8.0-151-generic-x86_64-with-glibc2.39 python=3.12.3 db=SQLite clients=30 web_threads=6 probe_requests=20 slow_model=15s home_n=10 grade_n=10 home_p95=0.6035479439997289 grade_p95=0.6303410370001075 failures=0/80 errors=[]
+
+Result: 1 failed at tests/test_r4_load.py:156
+Assertion: home p95 <= 1.0 and grade p95 <= 0.5
+Actual: home 0.604 s, grade 0.630 s. The grading target was exceeded; no HTTP failures.
+Conclusion: local observation only. TC-P1-04-02 and D5 remain pending user server verification.

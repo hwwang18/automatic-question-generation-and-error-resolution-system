@@ -35,7 +35,7 @@ def _make_pptx_bytes() -> bytes:
 
 @pytest.mark.django_db(transaction=True)
 def test_browser_full_closed_loop_upload_build_practice_report_reject(
-    settings, tmp_path: Path
+    demo_mode, settings, tmp_path: Path
 ) -> None:
     settings.COURSEWARE_ROOT = tmp_path / "courseware"
     settings.TRACE_DIR = tmp_path / "trace"

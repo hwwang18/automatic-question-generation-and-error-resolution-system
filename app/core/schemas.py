@@ -52,6 +52,8 @@ class ParsedBlock(BaseModel):
     section_path: str = Field(default="", description="章节路径，如 '第 3 章 > 3.2 过拟合'")
     raw_text: str
     norm_text: str
+    raw_start: int = 0
+    norm_start: int = 0
     index_map: list[int] = Field(
         default_factory=list,
         description="norm_text 字符索引到 raw_text 字符索引的映射",
@@ -145,6 +147,7 @@ class ExtractionMetrics(BaseModel):
     normalized_count: int = 0
     fuzzy_count: int = 0
     failed_quote_count: int = 0
+    candidate_decisions: list[dict] = Field(default_factory=list)
 
 
 class BuildJob(BaseModel):
@@ -396,6 +399,12 @@ class ClassReport(BaseModel):
     students: int = Field(ge=0)
     kp_weakness: list[dict] = Field(default_factory=list)
     item_quality: dict = Field(default_factory=dict)
+    has_activity: bool = True
+
+    @property
+    def assessed_weakness(self) -> list[dict]:
+        """Keep bank statistics for callers, but never rank a class with no attempts."""
+        return self.kp_weakness if self.has_activity else []
 
 
 # ---------------------------------------------------------------------------

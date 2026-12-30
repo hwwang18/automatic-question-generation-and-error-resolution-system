@@ -1,0 +1,22 @@
+# R6 整改前基线（隔离环境）
+
+日期：2026-12-30
+代码：handoff/r1-20261229 @ 5b090f5 加本地 R5 改动，工作树仅新增 R6 测试
+环境：Ubuntu 24.04，Python 3.12.3，Django 5.2.20，pytest 9.2.0，独立临时 SQLite 文件与 Mock；未连接正式库、未调用真实模型。
+
+## D2 决策
+
+2026-12-30 用户确认按整改计划建议的最小权限矩阵实施：仅启用中的 staff 且具备 db.add_user 权限的授权管理员可创建教师；教师可建本人班级及本班学生、管理本班成员；已有账号加入须学生确认邀请；学生仅本人记录，管理员亦不默认开放个人明细。沿用 Django 超级用户/权限，不新增管理员角色。
+
+## 既有全量基线
+
+R5 收尾后的全量回归为 322 passed, 1 skipped（跳过项为需单独启用的 TC-P1-04-02）。R6 初版新增测试在基线上为 14 failed、1 passed、1 error：
+
+- test_management_permissions.py：教师创建权限、管理员入口、邀请确认、跨班成员关系和审计相关用例失败；1 项“教师通过学生表单附加管理员字段”通过，因为既有表单已忽略额外字段。
+- test_r6_migration.py：因 db.0009_invitations_and_audit 尚不存在而失败。
+- test_static_dependencies.py：因本地 htmx、PROVENANCE.json、LICENSE 和本地脚本引用尚不存在而失败；1 个测试夹具因变量遮蔽报 error，已在测试代码中修正。
+- 管理员预检命令 check_admin_access 尚不存在。
+
+基线证明 P1-10 仍缺少基于 Django 权限的教师创建门槛、已有账号邀请确认和只读审计；P2-05 仍通过 unpkg 加载 htmx，缺少本地固定版本与来源校验。以上测试作为整改后验收入口，不以削弱断言规避失败。
+
+命令模式：LLM_MODE=mock PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 DJANGO_SETTINGS_MODULE=config.settings DJANGO_DB_PATH=/tmp/r6red/base.sqlite3 DJANGO_TEST_DB_PATH=/tmp/r6red/test.sqlite3 TRACE_DIR=/tmp/r6red/trace COURSEWARE_ROOT=/tmp/r6red/uploads /home/robot/CS_net/venv/bin/python -m pytest -p django -o addopts= -p no:cacheprovider -q --tb=short --basetemp /tmp/r6red/pytest tests/test_management_permissions.py tests/test_r6_migration.py tests/test_static_dependencies.py

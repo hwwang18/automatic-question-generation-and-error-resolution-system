@@ -1,0 +1,23 @@
+=== real sample backup/restore ===
+backup_db_sha256 ebe468b7048ecbcf96c0ff33673a21153c2b5eea9dd9e2d79ddfb65d2a14dc7a
+uploads files 2 match_names True
+uploads hashes_match True
+traces files 2 match_names True
+traces hashes_match True
+integrity [('ok',)]
+foreign_keys []
+System check identified no issues (0 silenced).
+jobs [('job_3aff0a6e01e4', 'succeeded', 29, 86, 1), ('job_e53b270e5f22', 'succeeded', 26, 78, 0)]
+questions 166 active 165 needs_review 1
+documents 2 attempts 1 online_jobs 1
+variant_assignments 1 feedback 1
+restored_evaluation_summary:
+pptx evaluation_identical True
+restored_trace {"status": "已评测", "model_requests": 36, "network_retries": 0, "errors": 0, "modules": {"LLM:A1": 9, "LLM:A2": 27}, "missing_fields": [], "reason": ""}
+=== restore done ===
+
+=== backup helper on real sample database ===
+{"source": "/tmp/r8-real/base.sqlite3", "destination": "/tmp/r8-real/backups-helper.sqlite3", "bytes": 1384448, "sha256": "ebe468b7048ecbcf96c0ff33673a21153c2b5eea9dd9e2d79ddfb65d2a14dc7a", "integrity_check": "ok", "foreign_key_check": []}
+helper_integrity [('ok',)]
+helper_foreign_keys []
+helper_questions (166,)

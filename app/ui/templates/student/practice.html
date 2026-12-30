@@ -24,6 +24,8 @@
               hx-on::after-request="htmx.trigger(document.body, 'rail-refresh')"
               hx-disabled-elt="find button[type=submit]">
           {% csrf_token %}
+          <input type="hidden" name="publication_version" value="{{ publication_version }}">
+          <input type="hidden" name="doc" value="{{ active_doc_filter }}">
           <input type="hidden" name="attempt_id" value="{{ attempt_id }}">
           {% if question.variant_assignment_id %}
           <input type="hidden" name="variant_assignment_id" value="{{ question.variant_assignment_id }}">
@@ -36,8 +38,8 @@
               {% if question.variant_assignment_id %}<span class="badge badge--variant">错题变式</span>{% endif %}
               <span class="xs muted tabular">本轮 {{ done }} / {{ limit }}</span>
             </div>
-            {% if current_kp_title or current_doc_name %}
-              <span class="question-card__source">{% if current_doc_name %}{{ current_doc_name }} · {% endif %}{{ current_kp_title }}</span>
+            {% if current_doc_name %}
+              <span class="question-card__source">{{ current_doc_name }}</span>
             {% endif %}
           </div>
 
@@ -72,6 +74,11 @@
         <script>
           (() => {
             const form = document.currentScript.previousElementSibling;
+            form.addEventListener('htmx:responseError', (event) => {
+              if (event.detail.xhr.status === 409) {
+                document.getElementById('answer-result').textContent = event.detail.xhr.responseText;
+              }
+            });
             const start = performance.now();
             form.addEventListener('submit', () => {
               form.elements.latency_s.value = Math.max(0, (performance.now() - start) / 1000).toFixed(2);
@@ -157,8 +164,11 @@
 
   document.addEventListener('change', (e) => {
     if (e.target && e.target.id === 'rail-doc-filter') {
-      activeDocFilter = e.target.value;
-      applyRailFilters();
+      const params = new URLSearchParams(window.location.search);
+      if (e.target.value) params.set('doc', e.target.value); else params.delete('doc');
+      params.delete('page');
+      const target = "{% url 'student_practice' classroom.class_id %}";
+      window.location.href = target + (params.toString() ? '?' + params.toString() : '');
     }
   });
 

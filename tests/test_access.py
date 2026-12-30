@@ -38,7 +38,7 @@ ANCHOR = {
 
 
 @pytest.fixture
-def seeded(db) -> dict:
+def seeded(demo_mode, db) -> dict:
     call_command("seed_demo", stdout=StringIO())
     course_id = "c1"
     kp = KnowledgePoint.objects.create(
@@ -203,7 +203,7 @@ def test_role_decorator_403_and_pass(seeded) -> None:
 
 
 @pytest.mark.django_db
-def test_login_wrong_password_creates_no_session() -> None:
+def test_login_wrong_password_creates_no_session(demo_mode) -> None:
     call_command("seed_demo", stdout=StringIO())
     client = Client()
 
@@ -214,7 +214,7 @@ def test_login_wrong_password_creates_no_session() -> None:
 
 
 @pytest.mark.django_db
-def test_login_logout_flow() -> None:
+def test_login_logout_flow(demo_mode) -> None:
     call_command("seed_demo", stdout=StringIO())
     client = Client()
 

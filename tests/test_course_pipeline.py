@@ -1,5 +1,6 @@
 from io import BytesIO, StringIO
 
+from tests.support import post_and_wait
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
@@ -55,7 +56,7 @@ def choice(stem):
 
 @pytest.mark.parametrize("kind", ["pptx", "pdf"])
 @pytest.mark.django_db(transaction=True)
-def test_two_formats_complete_pipeline(kind, settings, tmp_path, monkeypatch):
+def test_two_formats_complete_pipeline(demo_mode, kind, settings, tmp_path, monkeypatch):
     settings.COURSEWARE_ROOT = tmp_path / "courseware"
     settings.TRACE_DIR = tmp_path / "trace"
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
@@ -82,7 +83,7 @@ def test_two_formats_complete_pipeline(kind, settings, tmp_path, monkeypatch):
     monkeypatch.setattr(views, "submission_orchestrator", DefaultSubmissionOrchestrator(llm=llm))
     assert student.get("/student/classes/cls_01/practice/").status_code == 302
     assert student.post(f"/student/classes/cls_01/questions/{original.pk}/submit/", {"selected_option": "B", "attempt_id": "first", "latency_s": "1"}).status_code == 200
-    feedback = student.post("/student/classes/cls_01/attempts/first/followup/", HTTP_HX_REQUEST="true")
+    feedback = post_and_wait(student, "/student/classes/cls_01/attempts/first/followup/", HTTP_HX_REQUEST="true")
     assert feedback.status_code == 200
     explanation = db.Feedback.objects.get(attempt_id="first")
     assert not explanation.degraded and explanation.evidence["quote"] == QUOTE

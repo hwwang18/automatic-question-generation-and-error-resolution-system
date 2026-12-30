@@ -11,6 +11,9 @@ from django.core.management import call_command
 from app.db.models import ClassMembership, Classroom, Course, User
 
 
+pytestmark = pytest.mark.usefixtures("demo_mode")
+
+
 def run_seed(**options) -> None:
     call_command("seed_demo", stdout=StringIO(), **options)
 

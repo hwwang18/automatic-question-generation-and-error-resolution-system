@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "browser": {
+    "name": "Firefox",
+    "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:148.0) Gecko/20100101 Firefox/148.0",
+    "firefox_binary": "/snap/firefox/current/usr/lib/firefox/firefox",
+    "geckodriver": "/snap/firefox/current/usr/lib/firefox/geckodriver",
+    "javascript_disabled_session": true,
+    "public_network": "blocked via dead HTTP/HTTPS proxy"
+  },
+  "environment": {
+    "platform": "Linux-6.8.0-151-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "base_url": "http://127.0.0.1:51987",
+    "db": "/tmp/r8-browser-kq3pxi7k/base.sqlite3",
+    "llm_mode": "mock"
+  },
+  "checks": [
+    "isolated runserver ready",
+    "headless Firefox session started",
+    "anonymous redirect to login",
+    "no-JS login and plain POST answer persisted",
+    "s01 history shows own attempt",
+    "local htmx only; public CDN request blocked",
+    "teacher HTMX polling updated and stopped at terminal state",
+    "teacher cross-class access returns 404",
+    "student cross-class 404; own class still available",
+    "same-class student cannot see another student history"
+  ],
+  "resources": [
+    "http://127.0.0.1:51987/static/ui/app.css",
+    "http://127.0.0.1:51987/static/vendor/htmx/htmx.min.js",
+    "http://127.0.0.1:51987/favicon.ico"
+  ],
+  "external_probe": "blocked",
+  "artifacts": [
+    "student-nojs-result.png",
+    "teacher-job-terminal.png"
+  ]
+}

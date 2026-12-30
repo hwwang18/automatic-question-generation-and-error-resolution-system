@@ -82,61 +82,7 @@
             <a class="small" href="{% url 'teacher_courseware' primary_card.cls.class_id %}">查看全部 →</a>
           {% endif %}
         </div>
-        {% if recent_docs %}
-          <div class="table-wrap" style="box-shadow:none">
-            <table style="min-width:560px">
-              <thead>
-                <tr>
-                  <th>课件</th>
-                  <th>状态与进度</th>
-                  <th>题目产出</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-              {% for row in recent_docs %}
-                <tr>
-                  <td class="col-kp-name">
-                    <strong>{{ row.doc.original_name }}</strong>
-                    <div class="xs muted" style="margin-top:3px">
-                      <span class="badge badge--{{ row.doc.file_type }}">{{ row.doc.file_type|upper }}</span>
-                      v{{ row.doc.version }} · {{ row.cls.name }}
-                    </div>
-                  </td>
-                  <td style="min-width:160px">
-                    {% if row.job %}
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                        <span class="badge badge--{{ row.job.status }}">{{ row.job.status }}</span>
-                        <span class="xs muted tabular">{{ row.progress.percent }}%</span>
-                      </div>
-                      <div class="job-progress job-progress--sm"><div class="job-progress__bar job-progress__bar--{{ row.progress.bar_state }}" style="width: {{ row.progress.percent }}%"></div></div>
-                    {% else %}
-                      <span class="xs muted">—</span>
-                    {% endif %}
-                  </td>
-                  <td>
-                    <div class="action-row" style="gap:5px">
-                      <a class="stat-link stat-link--ok xs" href="{% url 'teacher_questions' row.cls.class_id %}?doc={{ row.doc.document_id }}&status=active">开放 {{ row.active_q }}</a>
-                      <a class="stat-link {% if row.needs_review_q %}stat-link--warn{% else %}stat-link--muted{% endif %} xs" href="{% url 'teacher_questions' row.cls.class_id %}?doc={{ row.doc.document_id }}&status=needs_review">待复核 {{ row.needs_review_q }}</a>
-                    </div>
-                  </td>
-                  <td>
-                    <div class="doc-actions">
-                      <a class="button button--secondary button--sm" href="{% url 'teacher_questions' row.cls.class_id %}?doc={{ row.doc.document_id }}">看题</a>
-                      {% if row.job %}<a class="button button--quiet button--sm" href="{% url 'teacher_job_status' row.cls.class_id row.job.job_id %}">进度</a>{% endif %}
-                    </div>
-                  </td>
-                </tr>
-              {% endfor %}
-              </tbody>
-            </table>
-          </div>
-        {% else %}
-          <div class="empty-state" style="padding:36px 20px;box-shadow:none;border:0">
-            <h2>还没有上传过课件</h2>
-            <p>使用右侧拖拽区上传第一份 .pptx 或有文字层的 .pdf 课件。</p>
-          </div>
-        {% endif %}
+        {% include "teacher/partials/dashboard_pipeline.html" %}
       </div>
 
       {% if class_cards|length > 1 %}
@@ -148,7 +94,7 @@
             <div class="class-card__head">
               <div>
                 <span class="xs muted">{{ card.cls.class_id }} · {{ card.cls.student_ids|length }} 位学生</span>
-                <h2 class="class-card__title"><a href="{% url 'teacher_courseware' card.cls.class_id %}">{{ card.cls.name }}</a></h2>
+                <h2 class="class-card__title"><a href="{% url 'teacher_manage_class' card.cls.class_id %}">{{ card.cls.name }}</a></h2>
               </div>
             </div>
             <div class="kpi-grid kpi-grid--compact">

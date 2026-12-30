@@ -96,7 +96,12 @@ def test_retest_and_followup(course, correct_retest):
     prior = "start"
     for i, kind in enumerate(["recovery", "practice", "practice", "review"], 1):
         llm.responses["A2"] = {"question": question_payload(stem=f"情境{i}应如何分析？", quote="训练与验证")}
-        v = follow(prior).next_variant
+        if kind in ("recovery", "review"):
+            assert follow(prior).next_variant is None
+            intent = "recover" if kind == "recovery" else "retest"
+            v = svc.complete_followup(**scope, attempt_id=prior, intent=intent).next_variant
+        else:
+            v = follow(prior).next_variant
         assignment = db.VariantAssignment.objects.get(question_id=v.q_id)
         assert assignment.kind == kind
         prior = f"submit{i}"
@@ -112,7 +117,7 @@ def test_retest_and_followup(course, correct_retest):
     assert plan.rounds[2 if correct_retest else 0].count > 0
     llm.responses["A2"] = {"question": question_payload(stem="第五次新情境？", quote="训练与验证")}
     v = svc.complete_followup(**scope, attempt_id="submit3" if correct_retest else prior,
-                              revisit=correct_retest).next_variant
+                              intent="revisit" if correct_retest else "retest").next_variant
     assert v and db.VariantAssignment.objects.get(pk=v.variant_assignment_id).kind == "review"
     again = svc.handle_submission(**scope, attempt_id="check5", q_id=v.q_id,
         selected_option="A", variant_assignment_id=v.variant_assignment_id, latency_s=1)
@@ -145,19 +150,76 @@ def test_session_cap_and_report_link(course, client):
     assert db.Attempt.objects.filter(reviewed_in=None).count() == 1
 
 
-def test_simulated_review_interleaving(course):
+def test_simulated_review_interleaving(course, monkeypatch):
     from app.modules.resolver import review_service, ReviewConflict
     scope = dict(student_id="s01", class_id="cls_01")
     DefaultSubmissionOrchestrator().handle_submission(**scope, attempt_id="a",
         q_id="Q07", selected_option="A", latency_s=1)
-    class ConcurrentReview:
-        def generate_json(self, **kwargs):
-            review_service.build_student_review(**scope, llm=MockLLM())
-            return {"index": 0}
+    original = review_service._narrative
+    def interleave(*args):
+        monkeypatch.setattr(review_service, "_narrative", original)
+        review_service.build_student_review(**scope)
+        return original(*args)
+    monkeypatch.setattr(review_service, "_narrative", interleave)
     with pytest.raises(ReviewConflict):
-        review_service.build_student_review(**scope, llm=ConcurrentReview())
+        review_service.build_student_review(**scope)
     assert db.ReviewPlan.objects.count() == db.ReviewReport.objects.count() == 1
     assert db.Attempt.objects.get().reviewed_in_id == db.ReviewReport.objects.get().pk
+
+
+def test_review_never_calls_model_and_prioritizes_current_state(course):
+    from app.modules.resolver import review_service
+    scope = dict(student_id="s01", class_id="cls_01")
+    DefaultSubmissionOrchestrator().handle_submission(**scope, attempt_id="wrong",
+        q_id="Q07", selected_option="B", latency_s=1)
+    class UnavailableModel:
+        def generate_json(self, **kwargs):
+            pytest.fail("复盘调用了模型")
+    report, _ = review_service.build_student_review(**scope, llm=UnavailableModel())
+    assert report.summary["wrong"] == 1
+    assert "优先练习待消解知识点" in report.narrative_md
+    recommendations = {
+        "BLOCKED": "恢复练习",
+        "STUBBORN": "主动申请再测",
+        "PENDING": "优先练习待消解",
+        "RESOLVED": "安排回访",
+    }
+    for state, expected in recommendations.items():
+        summary = dict.fromkeys(recommendations, 0)
+        summary.update(attempts=1, wrong=1)
+        summary[state] = 1
+        narrative = review_service._narrative(summary, [], [])
+        assert expected in narrative
+        assert narrative == review_service._narrative(summary, [], [])
+
+
+@pytest.mark.parametrize(("invalid", "repeats"), [(0, 1), (3, 1), (0, 20)])
+def test_review_collects_five_verified_mistakes_and_reuses_source(monkeypatch, invalid, repeats):
+    from types import SimpleNamespace as Record
+    from app.modules import resolver
+
+    loads = []
+    def load(document_id, pages):
+        loads.append((document_id, pages))
+        return [Record(raw_text="可核对的原文")]
+
+    monkeypatch.setattr(resolver.block_store, "load_source_blocks", load)
+    monkeypatch.setattr(resolver.DefaultAnchorLocator, "locate_quote",
+        lambda self, quote, blocks: Record(is_student_ready=True, page=5, quote=quote))
+    kps = {str(i): Record(title=str(i)) for i in range(20)}
+    def attempts():
+        for i in range(20):
+            if i == invalid + 5:
+                pytest.fail("已收满五条错因，仍继续扫描")
+            question = Record(pk=str(i), kp_id=str(i),
+                evidence={"match": "exact", "document_id": "doc", "page": 5, "quote": "原文"},
+                options=Record(all=lambda: [Record(option_id="B", why_wrong="错因" if i >= invalid else "")]))
+            for _ in range(repeats):
+                yield Record(is_correct=False, question=question, answer="B")
+
+    result = resolver.review_service._verified_mistakes(attempts(), kps)
+    assert [entry["title"] for entry in result] == [str(i) for i in range(invalid, invalid + 5)]
+    assert loads == [("doc", [5])]
 
 
 def test_report_read_only_and_durable_approval(course, client):
@@ -208,7 +270,8 @@ def test_revisit_wrong_http(course, client, monkeypatch):
             assert "revisit=1" in start.url
             assert 'name="revisit"' in client.get(start.url).content.decode()
         llm.responses["A2"] = {"question": question_payload(stem=f"练习{step}情境？", quote="训练与验证")}
-        assert client.post(start.url, {"revisit": str(step)}).status_code == 200
+        from tests.support import post_and_wait
+        assert post_and_wait(client, start.url, {"revisit": str(step)}).status_code == 200
         assignment = db.VariantAssignment.objects.get(consumed=False)
         assert post(assignment.question_id, f"try{step}", option, assignment.pk).status_code == 200
         assert post(assignment.question_id, f"duplicate{step}", option, assignment.pk).status_code == 409

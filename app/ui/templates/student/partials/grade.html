@@ -3,7 +3,7 @@
     <span class="eyebrow">ANSWER CHECKED</span><h2>回答正确</h2>
     <p>这道题已记录，可以继续练习或去已做记录回顾。</p>
     <div class="action-row" style="margin-top:14px">
-      <a class="button button--sm" href="{% url 'student_practice' class_id %}">下一道未做题 →</a>
+      <a class="button button--sm" href="{% url 'student_practice' class_id %}{% if active_doc_filter %}?doc={{ active_doc_filter|urlencode }}{% endif %}">下一道未做题 →</a>
       <a class="button button--secondary button--sm" href="{% url 'student_history' class_id %}">查看已做记录</a>
     </div>
   {% else %}

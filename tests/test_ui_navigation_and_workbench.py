@@ -17,7 +17,7 @@ from app.worker.runner import CourseBuildWorker, InMemoryBuildJobStore
 
 
 @pytest.fixture
-def wb(db, settings):
+def wb(demo_mode, db, settings):
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     call_command("seed_demo", stdout=StringIO())
     now = datetime.now(timezone.utc)
@@ -351,8 +351,10 @@ def test_centered_login_and_courseware_grouped_student_entries(wb):
         assert resp.status_code == 200
         body = resp.content.decode()
         assert "按课件开始练习" in body
-        assert "第1章_过拟合.pdf" in body
-        assert "第2章_正则化.pptx" in body
+        # 练习入口保留两个可区分课件，可能暗示答案的原名仅在本人已答历史展示。
+        assert "课件 01" in body and "课件 02" in body
+        assert "第1章_过拟合.pdf" not in body
+        assert "第2章_正则化.pptx" not in body
         # 第2章有未做题 q_wb_2 -> 单一入口直达该课件首道未做题且附带 ?doc=doc_wb_2
         assert '/student/classes/cls_01/questions/q_wb_2/?doc=doc_wb_2' in body
         # 第1章原题已答完 -> 指向该课件已做记录
@@ -384,7 +386,7 @@ def test_student_navigation_rail_switching_and_no_leakage(wb):
     assert q_resp.status_code == 200
     qb = q_resp.content.decode()
     assert "应做题目清单" in qb
-    assert "过拟合变式练习" not in qb  # 答题卡不暴露未做题干，仅显示编号/知识点/状态
+    assert "过拟合变式练习" not in qb  # 答题卡不暴露未做题干，仅显示编号/状态
     assert "q_wb_1_v" in qb  # 可点击切换到变式
     assert "L2正则化" in qb
     assert "SECRET_QUOTE_DOC2" not in qb
@@ -425,3 +427,148 @@ def test_worker_authoring_progress_callback_is_monotonic(kp):
         [kp, kp2, kp3], [], 1, on_progress=lambda d, t: seen.append((d, t))
     )
     assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)]
+
+
+def test_build_progress_with_extracting_progress_is_monotonic():
+    now = datetime.now(timezone.utc)
+
+    def mk(status: str, stage: str, diag: dict | None = None) -> BuildJob:
+        return BuildJob(
+            job_id="j_ext", document_id="d1", class_id="cls_01", course_id="c1",
+            file_type="pdf", status=status, progress_stage=stage,
+            diagnostics=diag or {}, created_at=now, updated_at=now,
+        )
+
+    ext_mid = _build_progress_info(
+        mk("running", "extracting", {"extracting_progress": {"done": 2, "total": 4}})
+    )
+    assert ext_mid["stage_label"] == "正在抽取知识点（2/4 个片段）"
+
+    sequence = [
+        _build_progress_info(mk("queued", "queued"))["percent"],
+        _build_progress_info(mk("running", "parsing"))["percent"],
+        _build_progress_info(mk("running", "extracting", {"extracting_progress": {"done": 0, "total": 4}}))["percent"],
+        ext_mid["percent"],
+        _build_progress_info(mk("running", "extracting", {"extracting_progress": {"done": 4, "total": 4}}))["percent"],
+        _build_progress_info(mk("running", "authoring", {"authoring_progress": {"done": 0, "total": 4}}))["percent"],
+        _build_progress_info(mk("running", "authoring", {"authoring_progress": {"done": 2, "total": 4}}))["percent"],
+        _build_progress_info(mk("running", "authoring", {"authoring_progress": {"done": 4, "total": 4}}))["percent"],
+        _build_progress_info(mk("running", "committing"))["percent"],
+        _build_progress_info(mk("succeeded", "succeeded"))["percent"],
+    ]
+    assert sequence == sorted(sequence)
+    assert len(set(sequence)) == len(sequence)
+    assert 25 <= sequence[2] < sequence[3] < sequence[4] <= 52
+    assert sequence[0] > 0 and sequence[-1] == 100
+
+
+def test_extractor_on_progress_monotonic_and_preserves_section_order():
+    import time
+    from app.core.schemas import ParsedBlock, SectionChunk
+    from app.core.anchors import DefaultAnchorLocator
+    from app.modules.extractor import extract_knowledge_points
+    from app.parsers.normalize import normalize_with_map
+
+    chunks = []
+    for i in range(1, 4):
+        raw = f"第{i}章核心命题：概念{i}用于解决特定问题。"
+        norm, idx_map = normalize_with_map(raw)
+        blk = ParsedBlock(
+            document_id="d_ext", page=i, block_id=f"p{i}-b1",
+            section_path=f"第{i}章", raw_text=raw, norm_text=norm, index_map=idx_map,
+        )
+        chunks.append(SectionChunk(
+            document_id="d_ext", section_path=f"第{i}章", pages=[i], blocks=[blk]
+        ))
+
+    class SlowFakeLLM:
+        model_name = "fake"
+
+        def generate_json(self, *, system_prompt: str, user_prompt: str, **kwargs):
+            # 让第 1 个片段最慢返回，验证按原始索引保序且进度单调
+            for i, delay in ((1, 0.06), (2, 0.02), (3, 0.0)):
+                if f"第{i}章核心命题" in user_prompt:
+                    time.sleep(delay)
+                    return {
+                        "items": [{
+                            "title": f"概念{i}",
+                            "summary": f"概念{i}说明",
+                            "quote": f"概念{i}用于解决特定问题。",
+                            "difficulty": 0.5,
+                            "kind": "definition",
+                        }]
+                    }
+            return {"items": []}
+
+    locator = DefaultAnchorLocator()
+    for max_workers in (1, 3):
+        seen: list[tuple[int, int]] = []
+        kps, metrics = extract_knowledge_points(
+            chunks,
+            course_id="c1",
+            class_id="cls_01",
+            llm=SlowFakeLLM(),
+            locator=locator,
+            max_workers=max_workers,
+            on_progress=lambda d, t: seen.append((d, t)),
+        )
+        assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)]
+        assert [kp.title for kp in kps] == ["概念1", "概念2", "概念3"]
+        assert [d["section"] for d in metrics.candidate_decisions] == [1, 2, 3]
+
+
+def test_teacher_polling_views_no_store_and_dashboard_partial(wb):
+    import mimetypes
+
+    mime, _ = mimetypes.guess_type("htmx.min.js")
+    assert mime in ("application/javascript", "text/javascript")
+
+    job = db_models.BuildJob.objects.get(job_id="job_wb_1")
+    job.status = "running"
+    job.progress_stage = "extracting"
+    job.diagnostics = {"extracting_progress": {"done": 1, "total": 4}}
+    job.save(update_fields=["status", "progress_stage", "diagnostics"])
+
+    teacher = _client("t01")
+
+    dash = teacher.get("/teacher/")
+    assert dash.status_code == 200
+    assert "no-store" in dash.headers.get("Cache-Control", "")
+    dash_html = dash.content.decode("utf-8")
+    assert 'hx-get="/teacher/?partial=1"' in dash_html
+    assert 'hx-trigger="every 3s"' in dash_html
+    assert "32%" in dash_html
+
+    dash_partial = teacher.get("/teacher/?partial=1", HTTP_HX_REQUEST="true")
+    assert dash_partial.status_code == 200
+    assert "no-store" in dash_partial.headers.get("Cache-Control", "")
+    dash_partial_html = dash_partial.content.decode("utf-8")
+    assert "<html" not in dash_partial_html.lower()
+    assert 'id="dashboard-pipeline-wrap"' in dash_partial_html
+    assert 'hx-trigger="every 3s"' in dash_partial_html
+
+    cw_partial = teacher.get(
+        "/teacher/classes/cls_01/courseware/?partial=1", HTTP_HX_REQUEST="true"
+    )
+    assert cw_partial.status_code == 200
+    assert "no-store" in cw_partial.headers.get("Cache-Control", "")
+
+    job_resp = teacher.get("/teacher/classes/cls_01/jobs/job_wb_1/")
+    assert job_resp.status_code == 200
+    assert "no-store" in job_resp.headers.get("Cache-Control", "")
+    job_html = job_resp.content.decode("utf-8")
+    assert 'href="/teacher/classes/cls_01/jobs/job_wb_1/"' in job_html
+    assert "立即刷新" in job_html
+    assert "正在抽取知识点（1/4 个片段）" in job_html
+
+    db_models.BuildJob.objects.filter(job_id__in=("job_wb_1", "job_wb_2")).update(
+        status="succeeded", progress_stage="succeeded"
+    )
+
+    dash_done = teacher.get("/teacher/")
+    assert dash_done.status_code == 200
+    assert 'hx-trigger="every 3s"' not in dash_done.content.decode("utf-8")
+    dash_done_partial = teacher.get("/teacher/?partial=1", HTTP_HX_REQUEST="true")
+    assert dash_done_partial.status_code == 200
+    assert 'hx-trigger="every 3s"' not in dash_done_partial.content.decode("utf-8")
+

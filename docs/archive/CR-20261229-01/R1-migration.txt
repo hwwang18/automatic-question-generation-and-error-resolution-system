@@ -1,0 +1,23 @@
+MIG-06 duplicate stems with conflicting keys before upgrade: 2
+Operations to perform:
+  Apply all migrations: admin, auth, contenttypes, db, sessions
+Running migrations:
+  Applying db.0004_document_publication... OK
+25 objects imported automatically (use -v 2 for details).
+
+app_attempt 2 identical
+app_class_membership 3 identical
+app_classroom 2 identical
+app_course 1 identical
+app_document 2 identical
+app_document_block 2 identical
+app_knowledge_point 2 identical
+app_question 2 identical
+app_question_option 8 identical
+app_review_plan 1 identical
+app_review_report 1 identical
+app_user 5 identical
+app_wrong_event 2 identical
+app_wrong_item 1 identical
+app_wrong_item_source 2 identical
+MIG-02..08 OK: defaults, old fields, FK, 2 PPTX versions, anchors, mock trace, rejection, review page

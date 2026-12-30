@@ -40,3 +40,9 @@ def question(mock_data: dict) -> Question:
 @pytest.fixture
 def locator() -> DefaultAnchorLocator:
     return DefaultAnchorLocator()
+
+
+@pytest.fixture
+def demo_mode(settings):
+    """Only tests using the development seed may opt into DEBUG."""
+    settings.DEBUG = True

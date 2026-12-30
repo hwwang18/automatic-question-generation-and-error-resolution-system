@@ -54,12 +54,34 @@
     {% for round in plan.rounds %}
       <li>
         <span style="flex:1"><strong>{{ round.goal }}</strong><br><span class="xs muted">{{ round.count }} 题</span></span>
-        {% if round.count %}{% for wid in round.wrong_ids %}
-          <a class="button button--secondary button--sm" href="{% url 'student_continue_wrong' classroom.class_id wid %}">练习知识点 {{ forloop.counter }} →</a>
-        {% endfor %}{% endif %}
       </li>
     {% endfor %}</ol>
     <p class="small muted">预计 {{ plan.estimate_min }} 分钟。</p>
+    {% if plan.executable %}
+      <p>剩余 {{ remaining }} 题</p>
+      <ol class="plan-list">
+        {% for task in tasks %}
+          <li>
+            <span>{{ task.round_no }} 轮 · {{ task.wrong.kp.title }}</span>
+            {% if task.ready %}
+              <form method="post" action="{% url 'student_start_review_task' classroom.class_id task.pk %}">
+                {% csrf_token %}<button type="submit">开始或继续</button>
+              </form>
+            {% elif task.waiting %}<span>请先完成该错题的上一任务</span>
+            {% elif task.display_status == "completed" %}<span>已完成</span>
+            {% elif task.display_status == "skipped" %}<span>已跳过</span>
+            {% elif task.display_status == "invalid" %}<span>已失效</span>
+            {% else %}<span>{{ task.available_at }} 开放</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}<p>历史计划，仅供查看。</p>{% endif %}
+  {% endif %}
+  {% if report %}
+    <form method="post" action="{% url 'student_replan_review' classroom.class_id %}">
+      {% csrf_token %}<button type="submit">重新规划</button>
+      <p>新计划将替换当前剩余任务。</p>
+    </form>
   {% endif %}
 </section>
 {% endblock %}

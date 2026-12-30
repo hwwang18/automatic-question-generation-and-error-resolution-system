@@ -24,6 +24,7 @@ from app.core.schemas import Classroom, Question, Role, UserAccount
 from app.db.models import ClassMembership, Classroom as ClassroomModel
 from app.db.models import Question as QuestionModel
 from app.db.models import User as UserModel
+from app.services.publication import published_questions
 
 
 class NotAuthenticated(Exception):
@@ -36,6 +37,20 @@ def current_account(request) -> UserAccount:
     if user is None or not getattr(user, "is_authenticated", False):
         raise NotAuthenticated("未登录")
     return _to_account(user)
+
+
+def can_manage_teachers(user) -> bool:
+    """仅启用中的 Django 管理员且具备 db.add_user 权限可创建教师。
+
+    D2 采用 Django 自带权限，不新增管理员角色；教师日常建学生仍走
+    teacher_required 与本班归属校验。超级用户通过 has_perm 自动满足。
+    """
+
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    if not getattr(user, "is_active", False) or not getattr(user, "is_staff", False):
+        return False
+    return bool(user.has_perm("db.add_user"))
 
 
 def _to_account(user) -> UserAccount:
@@ -86,12 +101,8 @@ class DjangoAuthService:
         account = self.assert_role(user, "student")
         self.get_authorized_class(account, class_id)
         question = (
-            QuestionModel.objects.select_related("kp")
-            .filter(
-                pk=q_id,
-                kp__classroom=class_id,
-                status="active",
-            )
+            published_questions(class_id).select_related("kp")
+            .filter(pk=q_id)
             .first()
         )
         if question is None:

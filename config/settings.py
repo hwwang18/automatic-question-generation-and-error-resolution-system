@@ -97,6 +97,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "app.ui.auth.require_password_change",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -130,6 +131,8 @@ DATABASES = {
         "OPTIONS": {
             # 建库 Worker 并发写时避免立刻抛 "database is locked"
             "timeout": 20,
+            # Serialize short write transactions before reading their preconditions.
+            "transaction_mode": "IMMEDIATE",
         },
         # 测试库使用文件而非内存共享缓存：内存库的 shared-cache 表锁不遵守
         # busy_timeout，会让并发幂等测试偶发 "database table is locked"。
@@ -147,7 +150,13 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # 账号与权限
 # ---------------------------------------------------------------------------
 AUTH_USER_MODEL = "db.User"
-AUTH_PASSWORD_VALIDATORS: list[dict[str, str]] = []
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+     "OPTIONS": {"min_length": 8}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+    {"NAME": "app.auth.passwords.ReservedPasswordValidator"},
+]
 
 LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "/"
@@ -180,6 +189,7 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = int(
 # LLM 运行参数（DeepSeek JSON 模式）
 # ---------------------------------------------------------------------------
 LLM_MODE = os.environ.get("LLM_MODE", "auto")  # auto | api | mock
+REVIEW_REVISIT_DAYS = max(0, int(os.environ.get("REVIEW_REVISIT_DAYS", "7")))
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
@@ -208,3 +218,11 @@ LOGGING = {
     },
     "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
 }
+
+
+# Isolated worker limits. No live API or production capacity implied.
+ONLINE_CONCURRENCY = max(1, int(os.environ.get("ONLINE_CONCURRENCY", "2")))
+ONLINE_USER_LIMIT = max(1, int(os.environ.get("ONLINE_USER_LIMIT", "3")))
+ONLINE_LEASE_SECONDS = max(1, int(os.environ.get("ONLINE_LEASE_SECONDS", "60")))
+ONLINE_DEADLINE_SECONDS = max(1, int(os.environ.get("ONLINE_DEADLINE_SECONDS", "300")))
+ONLINE_MAX_RUNS = max(1, int(os.environ.get("ONLINE_MAX_RUNS", "2")))

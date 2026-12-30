@@ -19,10 +19,11 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Literal, Optional, Protocol
+from typing import Any, Callable, Literal, Optional, Protocol
 
 import httpx
 
+from app.core.budget import PromptBudget, request_metadata
 from app.core.ids import new_run_id
 from app.core.schemas import TraceRecord
 from app.core.trace import JsonlTraceLogger, NullTraceLogger, utcnow
@@ -80,6 +81,23 @@ def parse_json_object(text: str) -> dict:
     return data
 
 
+class GuardedClient:
+    """每次业务调用前检查投放资格，真实客户端的内部重试也使用同一检查。"""
+
+    def __init__(self, client, check: Callable[[], None]):
+        self.client = client
+        self.check = check
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def generate_json(self, **kwargs):
+        self.check()
+        if isinstance(self.client, DeepSeekClient):
+            kwargs["before_retry"] = self.check
+        return self.client.generate_json(**kwargs)
+
+
 class DeepSeekClient:
     """DeepSeek JSON 模式客户端（线程安全：每次调用独立请求）。"""
 
@@ -95,9 +113,11 @@ class DeepSeekClient:
         http_client: Optional[httpx.Client] = None,
         sleep: Any = time.sleep,
         cost_per_1k_tokens: float = DEFAULT_COST_PER_1K_TOKENS,
+        budget: Optional[PromptBudget] = None,
     ) -> None:
         if not api_key:
             raise LLMError("缺少 DEEPSEEK_API_KEY，无法调用 DeepSeek")
+        self.budget = budget or PromptBudget()
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -121,6 +141,7 @@ class DeepSeekClient:
         user_prompt: str,
         temperature: float = 0.2,
         run_id: Optional[str] = None,
+        before_retry: Optional[Callable[[], None]] = None,
     ) -> dict:
         run_id = run_id or new_run_id("llm")
         input_hash = _hash_input(module, prompt_version, system_prompt, user_prompt)
@@ -133,11 +154,15 @@ class DeepSeekClient:
             "temperature": temperature,
             "response_format": {"type": "json_object"},
             "stream": False,
+            "max_tokens": self.budget.output_reserve,
         }
+        self.budget.require(system_prompt, user_prompt, metadata=request_metadata(self, temperature))
 
         attempts = self.max_retries + 1
         last_error: Optional[Exception] = None
         for attempt in range(1, attempts + 1):
+            if attempt > 1 and before_retry is not None:
+                before_retry()
             started = time.perf_counter()
             try:
                 if self.deadline is not None and time.monotonic() >= self.deadline:
@@ -308,7 +333,9 @@ class MockLLM:
         responses: Optional[dict[str, Any]] = None,
         *,
         trace: Optional[Any] = None,
+        budget: Optional[PromptBudget] = None,
     ) -> None:
+        self.budget = budget or PromptBudget()
         self.responses = {**_DEFAULT_MOCK_RESPONSES, **(responses or {})}
         self.trace = trace or NullTraceLogger()
         self.calls: list[dict[str, Any]] = []
@@ -323,6 +350,7 @@ class MockLLM:
         temperature: float = 0.2,
         run_id: Optional[str] = None,
     ) -> dict:
+        self.budget.require(system_prompt, user_prompt, metadata=request_metadata(self, temperature))
         run_id = run_id or new_run_id("mock")
         self.calls.append(
             {
@@ -385,9 +413,9 @@ def build_llm_client(
     if mode == "mock":
         logger.info("LLM 运行在 Mock 模式（LLM_MODE=mock）")
         return MockLLM(trace=trace)
-    if not api_key:
+    if not api_key.strip() or api_key.strip() == "sk-replace-me":
         if mode == "api":
-            raise LLMError("LLM_MODE=api 但缺少 DEEPSEEK_API_KEY")
+            raise PermanentLLMError("LLM_MODE=api 但缺少 DEEPSEEK_API_KEY")
         logger.warning("未配置 DEEPSEEK_API_KEY，自动降级为 MockLLM（仅供联调）")
         return MockLLM(trace=trace)
 

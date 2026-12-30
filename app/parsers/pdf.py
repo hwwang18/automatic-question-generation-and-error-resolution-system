@@ -13,6 +13,14 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 import re
+import os
+import subprocess
+import math
+import time
+import threading
+from contextvars import ContextVar
+from typing import Callable
+from io import BytesIO
 from statistics import median
 
 import pdfplumber
@@ -126,9 +134,75 @@ def _order_lines_with_columns(
     )
 
 
+_OCR_LOCK = threading.Lock()
+_OCR_DEADLINE = ContextVar("ocr_deadline", default=None)
+_OCR_CANCELLED = ContextVar("ocr_cancelled", default=None)
+
+
+def _limit(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+        return value if math.isfinite(value) and value > 0 else default
+    except ValueError:
+        return default
+
+
+def _ocr_page(page, binary: str) -> str:
+    """Render within the pixel budget and bound the OCR subprocess by remaining time."""
+    width, height = float(page.width), float(page.height)
+    if not math.isfinite(width * height) or width <= 0 or height <= 0:
+        raise ValueError("invalid page dimensions")
+    pixels = _limit("COURSEWARE_OCR_MAX_PIXELS", 16_000_000)
+    # Reserve a pixel on each edge for renderer rounding.
+    # Bound ceil(width * scale) * ceil(height * scale), including extreme aspect ratios.
+    perimeter = width + height
+    pixel_scale = (2 * max(0, pixels - 1) /
+                   (perimeter + math.sqrt(perimeter * perimeter + 4 * width * height * max(0, pixels - 1))))
+    scale = min(3.0, 2600 / max(width, height), pixel_scale)
+    if scale <= 0:
+        raise ValueError("pixel budget too small")
+    image = page.to_image(resolution=72 * scale).original
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    deadline = _OCR_DEADLINE.get()
+    timeout = _limit("COURSEWARE_OCR_PAGE_SECONDS", 30)
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+    if timeout <= 0:
+        raise TimeoutError("OCR total budget exhausted")
+    process = subprocess.Popen(
+        [binary, "stdin", "stdout", "-l", "chi_sim+eng"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    end = time.monotonic() + timeout
+    pending_input = buf.getvalue()
+    try:
+        while True:
+            cancel = _OCR_CANCELLED.get()
+            if cancel and cancel():
+                raise InterruptedError("OCR cancelled")
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            try:
+                stdout, stderr = process.communicate(input=pending_input, timeout=min(0.2, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                pending_input = None
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, process.args, stdout, stderr)
+        return stdout.decode("utf-8", errors="replace").strip()
+    except BaseException:
+        process.kill()
+        process.communicate()
+        raise
+
+
+
 def parse_pdf_blocks(
     file_path: str,
     document_id: str,
+    *, cancelled: Callable[[], bool] | None = None,
 ) -> tuple[list[ParsedBlock], ParseReport]:
     """解析有文字层的 PDF 文件，输出按页排序的 ParsedBlock 列表与诊断报告。"""
     blocks: list[ParsedBlock] = []
@@ -140,6 +214,13 @@ def parse_pdf_blocks(
     edge_text_counts: Counter[str] = Counter()
     all_sizes: list[float] = []
 
+    ocr_binary = os.getenv("COURSEWARE_OCR_BIN")
+    ocr_attempts = 0
+    failures = 0
+    stop_reason = ""
+    deadline = time.monotonic() + _limit("COURSEWARE_OCR_TOTAL_SECONDS", 120)
+    max_pages = int(_limit("COURSEWARE_OCR_MAX_PAGES", 30))
+    max_failures = int(_limit("COURSEWARE_OCR_MAX_FAILURES", 3))
     with pdfplumber.open(file_path) as pdf:
         total_pages = len(pdf.pages)
 
@@ -156,6 +237,50 @@ def parse_pdf_blocks(
 
             if char_count < 10:
                 if page.images:
+                    if cancelled and cancelled():
+                        stop_reason = "已取消"
+                    elif not ocr_binary:
+                        stop_reason = "OCR 未启用或不可用"
+                    elif not stop_reason and ocr_attempts >= max_pages:
+                        stop_reason = "达到页数上限"
+                    elif not stop_reason and time.monotonic() >= deadline:
+                        stop_reason = "总预算耗尽"
+                    if not stop_reason:
+                        remaining = deadline - time.monotonic()
+                        acquired = _OCR_LOCK.acquire(timeout=max(0, remaining))
+                        if not acquired:
+                            stop_reason = "等待 OCR 并发资源时总预算耗尽"
+                        else:
+                            ocr_attempts += 1
+                            token = _OCR_DEADLINE.set(deadline)
+                            cancel_token = _OCR_CANCELLED.set(cancelled)
+                            try:
+                                text = _ocr_page(page, ocr_binary)
+                                norm, mapping = normalize_with_map(text)
+                                if len(norm) < 10:
+                                    raise ValueError("识别文字不足")
+                            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                                failures += 1
+                                warnings.append(f"第{page_idx}页 OCR 失败：{type(exc).__name__}")
+                                if isinstance(exc, FileNotFoundError):
+                                    stop_reason = "OCR 可执行文件不可用"
+                                elif failures >= max_failures:
+                                    stop_reason = "连续失败达到上限"
+                            else:
+                                failures = 0
+                                blocks.append(ParsedBlock(
+                                    document_id=document_id, page=page_idx,
+                                    block_id=f"p{page_idx}-b1", section_path=f"Page {page_idx}",
+                                    raw_text=text, norm_text=norm, index_map=mapping,
+                                ))
+                                warnings.append(f"第{page_idx}页使用 OCR，公式与符号需人工核对")
+                                continue
+                            finally:
+                                _OCR_CANCELLED.reset(cancel_token)
+                                _OCR_DEADLINE.reset(token)
+                                _OCR_LOCK.release()
+                    if stop_reason:
+                        warnings.append(f"第{page_idx}页 OCR 跳过：{stop_reason}")
                     needs_ocr_pages.append(page_idx)
                 else:
                     skipped_pages.append(page_idx)
@@ -286,4 +411,5 @@ def parse_pdf_blocks(
         needs_ocr_pages=sorted(set(needs_ocr_pages)),
         warnings=warnings,
     )
+    blocks.sort(key=lambda block: block.page)
     return blocks, report

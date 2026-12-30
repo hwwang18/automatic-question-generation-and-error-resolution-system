@@ -9,11 +9,14 @@
 
 from __future__ import annotations
 
-from django.db.models import F
-
-from app.db import models as db
+from app.auth.permissions import can_manage_teachers
+from app.queries.navigation import (
+    classes_for_user, student_nav_counts, teacher_nav_counts,
+)
 
 _TEACHER_SECTIONS = {
+    "teacher_manage_class": "classes",
+    "teacher_create_class": "classes",
     "teacher_dashboard": "dashboard",
     "teacher_courseware": "courseware",
     "teacher_job_status": "courseware",
@@ -28,10 +31,18 @@ _STUDENT_SECTIONS = {
     "student_question": "practice",
     "student_submit": "practice",
     "student_followup": "practice",
+    "student_online_status": "practice",
     "student_history": "history",
     "student_wrong_book": "wrong_book",
     "student_continue_wrong": "wrong_book",
     "student_review": "review",
+    "student_invitation_accept": "dashboard",
+    "student_invitation_decline": "dashboard",
+}
+
+_ACCOUNT_SECTIONS = {
+    "teacher_register": "register",
+    "teacher_register_teacher": "register",
 }
 
 
@@ -48,28 +59,32 @@ def navigation(request) -> dict:
         "nav_sidebar_class_id": None,
         "nav_counts": {},
         "nav_section": "",
+        "can_manage_teachers": False,
+        "can_access_admin": False,
     }
     user = getattr(request, "user", None)
     if user is None or not user.is_authenticated:
         return empty
 
+    match = getattr(request, "resolver_match", None)
+    url_name = match.url_name if match else ""
+    if (request.headers.get("HX-Request") == "true" and url_name in
+            {"student_submit", "student_followup", "student_online_status", "student_rail"}):
+        return empty
+
     role = getattr(user, "role", "")
     if role == "teacher":
-        classes = list(db.Classroom.objects.filter(teacher_id=user.pk).order_by("class_id"))
+        classes = classes_for_user(user, role)
         section_map = _TEACHER_SECTIONS
     elif role == "student":
-        classes = list(
-            db.Classroom.objects.filter(memberships__student_id=user.pk)
-            .distinct()
-            .order_by("class_id")
-        )
+        classes = classes_for_user(user, role)
         section_map = _STUDENT_SECTIONS
     else:
         return empty
 
     match = getattr(request, "resolver_match", None)
     url_name = match.url_name if match else ""
-    nav_section = section_map.get(url_name, "")
+    nav_section = section_map.get(url_name) or _ACCOUNT_SECTIONS.get(url_name, "")
     raw_class_id = match.kwargs.get("class_id") if match else None
 
     active_class = None
@@ -79,53 +94,20 @@ def navigation(request) -> dict:
                 active_class = cls
                 break
 
-    sidebar_class = active_class or (classes[0] if classes else None)
+    preferred = request.session.get("teacher_class_id") if role == "teacher" else None
+    sidebar_class = active_class or next(
+        (cls for cls in classes if cls.pk == preferred), classes[0] if classes else None
+    )
 
     nav_counts: dict[str, int] = {}
     if sidebar_class is not None:
         cid = sidebar_class.class_id
-        if role == "teacher":
-            nav_counts = {
-                "docs": db.Document.objects.filter(classroom_id=cid).count(),
-                "active_jobs": db.BuildJob.objects.filter(
-                    classroom_id=cid, status__in=["queued", "running"]
-                ).count(),
-                "questions": db.Question.objects.filter(kp__classroom_id=cid).count(),
-                "active_questions": db.Question.objects.filter(
-                    kp__classroom_id=cid, status="active"
-                ).count(),
-                "needs_review": db.Question.objects.filter(
-                    kp__classroom_id=cid, status="needs_review"
-                ).count(),
-            }
+        if role == "student" and cid in getattr(request, "_student_counts", {}):
+            nav_counts = request._student_counts[cid]
+        elif role == "teacher":
+            nav_counts = teacher_nav_counts(cid)
         elif role == "student":
-            base_qs = (
-                db.Question.objects.filter(
-                    kp__classroom_id=cid, status="active", variant_of__isnull=True
-                )
-                .exclude(attempts__student_id=user.pk)
-                .values_list("evidence", flat=True)
-            )
-            todo_base = sum(1 for ev in base_qs if _is_student_ready_evidence(ev))
-            todo_variants = db.VariantAssignment.objects.filter(
-                wrong__student_id=user.pk,
-                wrong__classroom_id=cid,
-                cycle_no=F("wrong__cycle_no"),
-                consumed=False,
-                revoked=False,
-                question__status="active",
-            ).count()
-            nav_counts = {
-                "todo": todo_base + todo_variants,
-                "history": db.Attempt.objects.filter(
-                    student_id=user.pk, classroom_id=cid
-                ).count(),
-                "wrong_open": db.WrongItem.objects.filter(
-                    student_id=user.pk, classroom_id=cid
-                )
-                .exclude(state="RESOLVED")
-                .count(),
-            }
+            nav_counts = student_nav_counts(user.pk, cid)
 
     return {
         "nav_classes": classes,
@@ -135,4 +117,6 @@ def navigation(request) -> dict:
         "nav_sidebar_class_id": sidebar_class.class_id if sidebar_class else None,
         "nav_counts": nav_counts,
         "nav_section": nav_section,
+        "can_manage_teachers": can_manage_teachers(user),
+        "can_access_admin": bool(getattr(user, "is_staff", False)),
     }

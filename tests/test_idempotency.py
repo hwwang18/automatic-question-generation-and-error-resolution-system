@@ -2,8 +2,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
-from threading import Barrier, local
+from threading import Barrier
 
+from tests.support import post_and_wait
 import pytest
 from django.core.management import call_command
 from django.test import Client
@@ -43,7 +44,7 @@ def test_student_submit_and_followup_require_csrf(course):
     followup = "/student/classes/cls_01/attempts/csrf-1/followup/"
     assert client.post(followup).status_code == 403
     assert models.Feedback.objects.count() == 0
-    assert client.post(followup, HTTP_X_CSRFTOKEN=token).status_code == 200
+    assert post_and_wait(client, followup, HTTP_X_CSRFTOKEN=token).status_code == 200
     assert models.Feedback.objects.count() == 1
 
 
@@ -56,7 +57,7 @@ def test_cross_class_submission_cannot_create_attempt(course):
     assert not models.Attempt.objects.filter(pk="foreign").exists()
 
 
-def test_simultaneous_same_attempt_is_saved_once(transactional_db, monkeypatch):
+def test_simultaneous_same_attempt_is_saved_once(demo_mode, transactional_db, monkeypatch):
     call_command("seed_demo", stdout=StringIO())
     kp = models.KnowledgePoint.objects.create(kp_id="K07", course_id="c1",
         classroom_id="cls_01", title="过拟合", summary="训练与验证表现不一致",
@@ -69,19 +70,19 @@ def test_simultaneous_same_attempt_is_saved_once(transactional_db, monkeypatch):
         models.QuestionOption.objects.create(question=question, option_id=option,
             text=f"选项{option}", order=index)
     barrier = Barrier(2)
-    visited = local()
+    calls = []
     original = grader_service.grade_attempt
 
-    def synchronized_grade(**kwargs):
-        if not getattr(visited, "once", False):
-            visited.once = True
-            barrier.wait(timeout=10)
+    def counted_grade(**kwargs):
+        calls.append(kwargs["attempt_id"])
         return original(**kwargs)
 
-    monkeypatch.setattr(grader_service, "grade_attempt", synchronized_grade)
+    monkeypatch.setattr(grader_service, "grade_attempt", counted_grade)
     service = DefaultSubmissionOrchestrator()
 
     def submit():
+        # IMMEDIATE locks before the first read, so synchronize arrival before entry.
+        barrier.wait(timeout=10)
         return service.handle_submission(attempt_id="simultaneous",
             student_id="s01", class_id="cls_01", q_id="Q07",
             selected_option="C", latency_s=1)
@@ -89,6 +90,7 @@ def test_simultaneous_same_attempt_is_saved_once(transactional_db, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(submit) for _ in range(2)]
         results = [future.result(timeout=20) for future in futures]
+    assert calls == ["simultaneous"]
     assert sorted(r.grade.is_duplicate for r in results) == [False, True]
     assert models.Attempt.objects.count() == 1
     assert models.WrongEvent.objects.count() == 1

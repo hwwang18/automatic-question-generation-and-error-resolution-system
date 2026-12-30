@@ -18,7 +18,11 @@
       <a class="button button--quiet button--sm" href="{% url 'student_wrong_book' class_id %}">查看错题本</a>
     </div>
   {% else %}
-    {% if result.wrong_item.state == 'BLOCKED' %}
+    {% if result.wrong_item.state == 'STUBBORN' %}
+      <p class="alert alert--info" style="margin-top:14px">本轮已达到变式上限，已标为顽固错题。请先复习讲解，准备好后可从错题本再次测验。</p>
+    {% elif result.wrong_item.state == 'RESOLVED' %}
+      <p class="alert alert--info" style="margin-top:14px">该错题已消解，可从错题本主动回访。</p>
+    {% elif result.wrong_item.state == 'BLOCKED' %}
       <p class="alert alert--info" style="margin-top:14px">变式暂时无法生成，请从错题本稍后继续。</p>
     {% elif result.wrong_item and not result.grade.attempt.is_correct %}
       <p class="alert alert--info" style="margin-top:14px">当前没有可用变式。请回到错题本稍后重试，持续失败请联系教师。</p>

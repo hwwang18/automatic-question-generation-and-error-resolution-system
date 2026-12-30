@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 from django.conf import settings
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.models import AbstractUser, UserManager
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.db import models
 
 from app.core import schemas
@@ -33,6 +35,14 @@ class Role(models.TextChoices):
     STUDENT = "student", "学生"
 
 
+class AccountManager(UserManager):
+    def _create_user_object(self, username, email, password, **extra_fields):
+        # Django allows createsuperuser to bypass the interactive validator.
+        if not settings.DEBUG:
+            validate_password(password or "")
+        return super()._create_user_object(username, email, password, **extra_fields)
+
+
 class User(AbstractUser):
     """统一账号表：教师和学生用 ``role`` 区分（《项目概述》§4.5）。
 
@@ -41,6 +51,19 @@ class User(AbstractUser):
     """
 
     id = models.CharField(primary_key=True, max_length=32, default=_uid, editable=False)
+    objects = AccountManager()
+    must_change_password = models.BooleanField(default=False)
+
+    def check_password(self, raw_password):
+        if not super().check_password(raw_password):
+            return False
+        if not settings.DEBUG:
+            try:
+                validate_password(raw_password, self)
+            except ValidationError:
+                return False
+        return True
+
     display_name = models.CharField("显示姓名", max_length=64, blank=True)
     role = models.CharField("角色", max_length=16, choices=Role.choices, default=Role.STUDENT)
 
@@ -145,6 +168,107 @@ class ClassMembership(models.Model):
         verbose_name_plural = "班级成员"
 
 
+class ClassInvitationStatus(models.TextChoices):
+    PENDING = "pending", "待确认"
+    ACCEPTED = "accepted", "已接受"
+    DECLINED = "declined", "已拒绝"
+    CANCELLED = "cancelled", "已撤回"
+
+
+class ClassInvitation(models.Model):
+    """已有学生账号加入班级前的确认记录，教师不能直接写入成员关系。"""
+
+    invitation_id = models.CharField(
+        primary_key=True, max_length=32, default=_uid, editable=False
+    )
+    classroom = models.ForeignKey(
+        Classroom, on_delete=models.CASCADE, related_name="invitations"
+    )
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="class_invitations",
+    )
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="sent_class_invitations",
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=ClassInvitationStatus.choices,
+        default=ClassInvitationStatus.PENDING,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "app_class_invitation"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["classroom", "student"],
+                condition=models.Q(status="pending"),
+                name="one_pending_class_invitation",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["student", "status"]),
+            models.Index(fields=["classroom", "status"]),
+        ]
+        verbose_name = "班级邀请"
+        verbose_name_plural = "班级邀请"
+
+
+class ManagementAuditAction(models.TextChoices):
+    TEACHER_CREATED = "teacher_created", "创建教师账号"
+    STUDENT_CREATED = "student_created", "创建学生账号"
+    CLASS_CREATED = "class_created", "创建班级"
+    CLASS_RENAMED = "class_renamed", "重命名班级"
+    INVITATION_CREATED = "invitation_created", "发送班级邀请"
+    INVITATION_ACCEPTED = "invitation_accepted", "接受班级邀请"
+    INVITATION_DECLINED = "invitation_declined", "拒绝班级邀请"
+    INVITATION_CANCELLED = "invitation_cancelled", "撤回班级邀请"
+    MEMBER_REMOVED = "member_removed", "移出班级成员"
+
+
+class ManagementAudit(models.Model):
+    """账号与班级管理操作的只增审计记录，供授权管理员在后台查看。"""
+
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="management_actions",
+    )
+    action = models.CharField(max_length=32, choices=ManagementAuditAction.choices)
+    classroom = models.ForeignKey(
+        Classroom,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="management_audits",
+    )
+    target_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="management_targets",
+    )
+    detail = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "app_management_audit"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["actor", "created_at"]),
+            models.Index(fields=["classroom", "created_at"]),
+        ]
+        verbose_name = "管理审计"
+        verbose_name_plural = "管理审计"
+
+
 # ---------------------------------------------------------------------------
 # 2. 课件、原文块与建库任务（甲使用；表结构由乙维护）
 # ---------------------------------------------------------------------------
@@ -165,6 +289,8 @@ class Document(models.Model):
     course = models.ForeignKey(Course, on_delete=models.PROTECT, related_name="documents")
     file_type = models.CharField(max_length=8, choices=FileType.choices)
     version = models.PositiveIntegerField(default=1)
+    publication_enabled = models.BooleanField(default=True)
+    publication_version = models.PositiveIntegerField(default=0)
     original_name = models.CharField(max_length=255)
     stored_path = models.CharField(max_length=500)
     file_size = models.PositiveBigIntegerField(default=0)
@@ -252,6 +378,45 @@ class BuildJob(models.Model):
         verbose_name_plural = "建库任务"
 
 
+class BuildExecutionStatus(models.TextChoices):
+    RUNNING = "running", "执行中"
+    SUCCEEDED = "succeeded", "成功"
+    FAILED = "failed", "失败"
+    INTERRUPTED = "interrupted", "中断"
+    CANCELLED = "cancelled", "已取消"
+
+
+class BuildExecution(models.Model):
+    """一次建库执行批次：不可覆盖地保留候选、诊断与失败原因。"""
+
+    run_id = models.CharField(primary_key=True, max_length=128)
+    job = models.ForeignKey(BuildJob, on_delete=models.CASCADE, related_name="executions")
+    run_token = models.CharField(max_length=64, unique=True)
+    status = models.CharField(
+        max_length=16,
+        choices=BuildExecutionStatus.choices,
+        default=BuildExecutionStatus.RUNNING,
+    )
+    target_question_count = models.PositiveIntegerField(default=0)
+    diagnostics = models.JSONField(default=dict)
+    failure_stage = models.CharField(max_length=32, blank=True, default="")
+    failure_message = models.TextField(blank=True, default="")
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "app_build_execution"
+        ordering = ["-started_at"]
+        indexes = [
+            models.Index(fields=["job", "status"]),
+            models.Index(fields=["status", "started_at"]),
+        ]
+        verbose_name = "建库执行"
+        verbose_name_plural = "建库执行"
+
+
 # ---------------------------------------------------------------------------
 # 3. 知识点与题目（A1/A2）
 # ---------------------------------------------------------------------------
@@ -320,8 +485,19 @@ class Question(models.Model):
         max_length=16, choices=QuestionType.choices, default=QuestionType.SINGLE_CHOICE
     )
     stem = models.TextField()
+    stem_fingerprint = models.CharField(max_length=64, db_index=True, editable=False, default="")
+    scope_id = models.CharField(max_length=32, editable=False, default="")
+    decision_reason = models.TextField(blank=True, default="")
     answer = models.CharField(max_length=1)
     evidence = models.JSONField(default=dict)  # Anchor 的 JSON 副本
+    build_execution = models.ForeignKey(
+        BuildExecution,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="questions",
+        verbose_name="建库执行",
+    )
     variant_of = models.ForeignKey(
         "self",
         null=True,
@@ -338,8 +514,24 @@ class Question(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def save(self, *args, **kwargs):
+        from app.core.fingerprints import fingerprint
+
+        fields = kwargs.get("update_fields")
+        if fields is None or {"stem", "kp", "kp_id"}.intersection(fields):
+            self.stem_fingerprint = fingerprint(self.stem)
+            self.scope_id = self.kp.classroom_id
+            if fields is not None:
+                kwargs["update_fields"] = set(fields) | {"stem_fingerprint", "scope_id"}
+        return super().save(*args, **kwargs)
+
     class Meta:
         db_table = "app_question"
+        constraints = [models.UniqueConstraint(
+            fields=["scope_id", "stem_fingerprint"],
+            condition=models.Q(status="active", variant_of__isnull=True),
+            name="one_active_stem_per_class",
+        )]
         ordering = ["q_id"]
         indexes = [
             models.Index(fields=["kp", "status"]),
@@ -423,6 +615,10 @@ class Attempt(models.Model):
         indexes = [
             models.Index(fields=["student", "classroom"]),
             models.Index(fields=["question"]),
+            models.Index(fields=["student", "classroom", "question", "-created_at"],
+                         name="attempt_latest_by_q"),
+            models.Index(fields=["student", "classroom", "-created_at"],
+                         name="attempt_history_page"),
         ]
         verbose_name = "作答"
         verbose_name_plural = "作答"
@@ -579,6 +775,8 @@ class ReviewReport(models.Model):
 
 
 class ReviewPlan(models.Model):
+    executable = models.BooleanField(default=False)
+    superseded = models.BooleanField(default=False)
     report = models.OneToOneField(ReviewReport, on_delete=models.CASCADE, null=True, related_name="plan")
     plan_id = models.CharField(primary_key=True, max_length=64, editable=False)
     student = models.ForeignKey(
@@ -594,6 +792,27 @@ class ReviewPlan(models.Model):
         ordering = ["-created_at"]
         verbose_name = "复习计划"
         verbose_name_plural = "复习计划"
+
+
+class ReviewTask(models.Model):
+    plan = models.ForeignKey(ReviewPlan, on_delete=models.CASCADE, related_name="tasks")
+    wrong = models.ForeignKey(WrongItem, on_delete=models.PROTECT)
+    cycle_no = models.PositiveIntegerField()
+    round_no = models.PositiveSmallIntegerField()
+    position = models.PositiveSmallIntegerField()
+    document_id = models.CharField(max_length=64)
+    publication_version = models.PositiveIntegerField()
+    available_at = models.DateTimeField()
+    status = models.CharField(max_length=12, default="pending")
+    assignment = models.OneToOneField(VariantAssignment, null=True, on_delete=models.PROTECT)
+    completed_attempt = models.OneToOneField(Attempt, null=True, on_delete=models.PROTECT)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ("position",)
+        constraints = [
+            models.UniqueConstraint(fields=["plan", "position"], name="unique_review_task_position"),
+        ]
 
 
 class ClassReport(models.Model):
@@ -612,3 +831,30 @@ class ClassReport(models.Model):
         ordering = ["-generated_at"]
         verbose_name = "班级聚合报告"
         verbose_name_plural = "班级聚合报告"
+
+
+class OnlineJob(models.Model):
+    """A durable follow-up request. Only its current lease holder may publish."""
+    job_id = models.CharField(primary_key=True, max_length=64)
+    request_key = models.CharField(max_length=64, unique=True)
+    attempt = models.ForeignKey(Attempt, on_delete=models.CASCADE, related_name="online_jobs")
+    wrong = models.ForeignKey(WrongItem, on_delete=models.CASCADE, related_name="online_jobs")
+    review_task = models.ForeignKey(ReviewTask, null=True, on_delete=models.CASCADE)
+    assignment = models.ForeignKey(VariantAssignment, null=True, on_delete=models.SET_NULL)
+    intent = models.CharField(max_length=16)
+    document_id = models.CharField(max_length=64)
+    publication_version = models.PositiveIntegerField()
+    cycle_no = models.PositiveIntegerField()
+    event_at = models.DateTimeField()
+    status = models.CharField(max_length=16, default="queued")
+    token = models.CharField(max_length=64, blank=True)
+    lease_until = models.DateTimeField(null=True)
+    deadline = models.DateTimeField()
+    runs = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    message = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        db_table = "app_online_job"
+        indexes = [models.Index(fields=["status", "created_at"], name="online_queue_order"),
+                   models.Index(fields=["status", "lease_until"], name="online_expired")]

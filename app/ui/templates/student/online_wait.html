@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}讲解生成中{% endblock %}
+{% block extra_head %}<meta http-equiv="refresh" content="2;url={{ status_url }}">{% endblock %}
+{% block content %}
+<div class="page page--narrow">
+  <section class="surface" role="status">
+    <h1>讲解生成中</h1>
+    <p>判分已保存。页面将自动刷新，也可以从已做记录查看讲解。</p>
+    <a href="{{ status_url }}">刷新进度</a>
+    <a href="{% url 'student_practice' class_id %}">继续练习</a>
+  </section>
+</div>
+{% endblock %}

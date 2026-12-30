@@ -3,18 +3,20 @@
 用法::
 
     python manage.py seed_demo
-    python manage.py seed_demo --password 'Demo1234!' --reset-passwords
+    python manage.py seed_demo --reset-passwords
 
 幂等规则（《项目概述》§3.3.2 / FR-02）：
 - 以 ``username`` 为唯一键；重复执行不会重复建号；
 - 默认**不覆盖已有密码与学习记录**；只有 ``--reset-passwords`` 才重置密码；
-- 班级、课程与成员关系可重复执行，缺失即补齐。
+- 只在新建班级时初始化成员。
 """
 
 from __future__ import annotations
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
+from django.core.exceptions import ValidationError
+from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
 
 from app.db.models import ClassMembership, Classroom, Course, Role, User
@@ -53,6 +55,13 @@ class Command(BaseCommand):
     @transaction.atomic
     def handle(self, *args, **options) -> None:
         password: str = options["password"]
+        if not settings.DEBUG:
+            raise CommandError("生产环境禁止执行 seed_demo")
+        if password != "Demo1234!":  # 仅供开发演示和既有测试
+            try:
+                validate_password(password or "")
+            except ValidationError as exc:
+                raise CommandError("演示口令无效") from exc
         reset: bool = options["reset_passwords"]
 
         course, _ = Course.objects.get_or_create(
@@ -62,6 +71,8 @@ class Command(BaseCommand):
         users: dict[str, User] = {}
         created_users = 0
         for user_id, username, display_name, role in DEMO_USERS:
+            if User.objects.filter(pk=user_id).exclude(username=username).exists():
+                raise CommandError("演示账号 ID 已被其他账号占用，停止播种")
             user, created = User.objects.get_or_create(
                 username=username,
                 defaults={
@@ -71,6 +82,8 @@ class Command(BaseCommand):
                     "is_active": True,
                 },
             )
+            if user.pk != user_id or user.role != role:
+                raise CommandError("演示账号身份或角色冲突，停止播种")
             if created:
                 created_users += 1
                 user.set_password(password)
@@ -78,16 +91,6 @@ class Command(BaseCommand):
             elif reset:
                 user.set_password(password)
                 user.save(update_fields=["password"])
-            # 角色/显示名以常量表为准，便于重复执行时纠正手工改动
-            changed_fields = []
-            if user.role != role:
-                user.role = role
-                changed_fields.append("role")
-            if user.display_name != display_name:
-                user.display_name = display_name
-                changed_fields.append("display_name")
-            if changed_fields:
-                user.save(update_fields=changed_fields)
             users[user_id] = user
 
         created_classes = 0
@@ -100,22 +103,9 @@ class Command(BaseCommand):
                     "teacher": users[teacher_id],
                 },
             )
-            if created:
-                created_classes += 1
-            else:
-                update_fields = []
-                if classroom.name != name:
-                    classroom.name = name
-                    update_fields.append("name")
-                if classroom.teacher_id != teacher_id:
-                    classroom.teacher = users[teacher_id]
-                    update_fields.append("teacher")
-                if classroom.course_id != course.pk:
-                    classroom.course = course
-                    update_fields.append("course")
-                if update_fields:
-                    classroom.save(update_fields=update_fields)
-
+            if not created:
+                continue
+            created_classes += 1
             for student_id in student_ids:
                 ClassMembership.objects.get_or_create(
                     classroom=classroom, student=users[student_id]
@@ -126,10 +116,4 @@ class Command(BaseCommand):
                 f"预置完成：新增账号 {created_users} 个、班级 {created_classes} 个；"
                 f"当前共 {User.objects.count()} 个账号、{Classroom.objects.count()} 个班级。"
             )
-        )
-        if created_users and not reset:
-            self.stdout.write(f"新建账号初始密码：{password}（已有账号密码保持不变）")
-        self.stdout.write(
-            "教师 t01 → cls_01；学生 s01/s02 → cls_01；"
-            "教师 t02 → cls_02；学生 s03 → cls_02。"
         )

@@ -1,0 +1,55 @@
+Performing system checks...
+
+System check identified no issues (0 silenced).
+December 30, 2026 - 00:39:41
+Django version 5.2.20, using settings 'config.settings'
+Starting development server at http://127.0.0.1:51987/
+Quit the server with CONTROL-C.
+
+WARNING: This is a development server. Do not use it in a production setting. Use a production WSGI or ASGI server instead.
+For more information on production servers see: https://docs.djangoproject.com/en/5.2/howto/deployment/
+[30/Dec/2026 00:39:41] "GET /login/ HTTP/1.1" 200 5266
+[30/Dec/2026 00:39:42] "GET /student/ HTTP/1.1" 302 0
+[30/Dec/2026 00:39:42] "GET /login/?next=/student/ HTTP/1.1" 200 5319
+[30/Dec/2026 00:39:42] "GET /static/ui/app.css HTTP/1.1" 200 57209
+Not Found: /favicon.ico
+2026-12-30 00:39:42,882 WARNING django.request Not Found: /favicon.ico
+[30/Dec/2026 00:39:42] "GET /favicon.ico HTTP/1.1" 404 3615
+[30/Dec/2026 00:39:42] "GET /login/ HTTP/1.1" 200 5266
+Not Found: /favicon.ico
+2026-12-30 00:39:42,921 WARNING django.request Not Found: /favicon.ico
+[30/Dec/2026 00:39:42] "GET /favicon.ico HTTP/1.1" 404 3615
+[30/Dec/2026 00:39:43] "POST /login/ HTTP/1.1" 302 0
+[30/Dec/2026 00:39:43] "GET / HTTP/1.1" 302 0
+[30/Dec/2026 00:39:43] "GET /student/ HTTP/1.1" 200 13221
+[30/Dec/2026 00:39:43] "GET /student/classes/cls_01/questions/q_r8/ HTTP/1.1" 200 18149
+[30/Dec/2026 00:39:43] "POST /student/classes/cls_01/questions/q_r8/submit/ HTTP/1.1" 200 8433
+[30/Dec/2026 00:39:43] "GET /student/classes/cls_01/history/ HTTP/1.1" 200 10392
+[30/Dec/2026 00:40:01] "GET /login/ HTTP/1.1" 200 5266
+[30/Dec/2026 00:40:01] "GET /static/ui/app.css HTTP/1.1" 200 57209
+[30/Dec/2026 00:40:01] "GET /static/vendor/htmx/htmx.min.js HTTP/1.1" 200 50917
+Not Found: /favicon.ico
+2026-12-30 00:40:01,871 WARNING django.request Not Found: /favicon.ico
+[30/Dec/2026 00:40:01] "GET /favicon.ico HTTP/1.1" 404 3615
+[30/Dec/2026 00:40:02] "POST /login/ HTTP/1.1" 302 0
+[30/Dec/2026 00:40:02] "GET / HTTP/1.1" 302 0
+[30/Dec/2026 00:40:02] "GET /teacher/ HTTP/1.1" 200 15669
+[30/Dec/2026 00:40:02] "GET /teacher/classes/cls_01/jobs/job_r8/ HTTP/1.1" 200 10244
+[30/Dec/2026 00:40:04] "GET /teacher/classes/cls_01/jobs/job_r8/ HTTP/1.1" 200 2028
+[30/Dec/2026 00:40:06] "GET /teacher/classes/cls_01/jobs/job_r8/ HTTP/1.1" 200 2172
+Not Found: /teacher/classes/cls_02/report/
+2026-12-30 00:40:06,432 WARNING django.request Not Found: /teacher/classes/cls_02/report/
+[30/Dec/2026 00:40:06] "GET /teacher/classes/cls_02/report/ HTTP/1.1" 404 9650
+[30/Dec/2026 00:40:06] "GET /login/ HTTP/1.1" 200 5266
+[30/Dec/2026 00:40:06] "POST /login/ HTTP/1.1" 302 0
+[30/Dec/2026 00:40:06] "GET / HTTP/1.1" 302 0
+[30/Dec/2026 00:40:06] "GET /student/ HTTP/1.1" 200 12182
+Not Found: /student/classes/cls_01/practice/
+2026-12-30 00:40:06,839 WARNING django.request Not Found: /student/classes/cls_01/practice/
+[30/Dec/2026 00:40:06] "GET /student/classes/cls_01/practice/ HTTP/1.1" 404 5827
+[30/Dec/2026 00:40:06] "GET /student/classes/cls_02/practice/ HTTP/1.1" 200 13537
+[30/Dec/2026 00:40:06] "GET /login/ HTTP/1.1" 200 5266
+[30/Dec/2026 00:40:07] "POST /login/ HTTP/1.1" 302 0
+[30/Dec/2026 00:40:07] "GET / HTTP/1.1" 302 0
+[30/Dec/2026 00:40:07] "GET /student/ HTTP/1.1" 200 13221
+[30/Dec/2026 00:40:07] "GET /student/classes/cls_01/history/ HTTP/1.1" 200 9328

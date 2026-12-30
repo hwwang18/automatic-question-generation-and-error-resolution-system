@@ -89,3 +89,16 @@ def variant_response(question: dict, *, original_q_id: str, axis: str) -> dict:
         "variant_of": original_q_id,
         "variant_axis": axis,
     }
+
+
+def post_and_wait(client, url, *args, **kwargs):
+    """Exercise both HTTP requests around one real local queue consumer."""
+    from app.ui import student
+    from app.worker.online import run_once
+
+    response = client.post(url, *args, **kwargs)
+    if response.status_code != 202:
+        return response
+    assert "生成中" in response.content.decode()
+    assert run_once(service=student.submission_orchestrator)
+    return client.get(response["Location"], HTTP_HX_REQUEST=kwargs.get("HTTP_HX_REQUEST", "false"))

@@ -96,3 +96,25 @@ def test_pdf_garbled_text_detector() -> None:
     assert not _is_garbled_text("START: MOV AX, DATA ;DATA 送 AX")
     assert not _is_garbled_text("MOV AX, [BX+SI+10H]")
     assert not _is_garbled_text("汇编语言：对机器指令中的操作码用助记符描述。")
+
+
+def test_scanned_pdf_optional_ocr(tmp_path, monkeypatch):
+    from PIL import Image
+    from app.parsers import pdf
+
+    path = tmp_path / "scan.pdf"
+    Image.new("RGB", (100, 100), "white").save(path)
+    monkeypatch.delenv("COURSEWARE_OCR_BIN", raising=False)
+    blocks, report = pdf.parse_pdf_blocks(str(path), "scan")
+    assert not blocks and report.needs_ocr_pages == [1]
+
+    monkeypatch.setenv("COURSEWARE_OCR_BIN", "missing-ocr-binary")
+    blocks, report = pdf.parse_pdf_blocks(str(path), "scan")
+    assert not blocks and report.needs_ocr_pages == [1]
+
+    text = "这是用于验证扫描页识别的样本文字。"
+    monkeypatch.setattr(pdf, "_ocr_page", lambda page, binary: text)
+    blocks, report = pdf.parse_pdf_blocks(str(path), "scan")
+    assert not report.needs_ocr_pages
+    assert [(b.page, b.raw_text) for b in blocks] == [(1, text)]
+    assert any("OCR" in msg for msg in report.warnings)

@@ -1,0 +1,12 @@
+{
+  "package": "htmx.org",
+  "version": "2.0.4",
+  "license": "0BSD",
+  "license_file": "LICENSE",
+  "source_url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.4.tgz",
+  "source_integrity": "sha512-HLxMCdfXDOJirs3vBZl/ZLoY+c7PfM4Ahr2Ad4YXh6d22T5ltbTXFFkpx9Tgb2vvmWFMbIc3LqN2ToNkZJvyYQ==",
+  "source_sha256": "a34988d1b9f005a458d593aa8d7486537cb878b8ac3b82703db1268983123ecc",
+  "source_tarball_member": "package/dist/htmx.min.js",
+  "asset_sha256": "e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447",
+  "asset_sri": "sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+"
+}

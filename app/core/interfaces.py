@@ -263,12 +263,14 @@ class SubmissionOrchestrator(Protocol):
         selected_option: Literal["A", "B", "C", "D"],
         latency_s: float,
         variant_assignment_id: Optional[str] = None,
+        publication_version: int = 0,
     ) -> SubmissionResponse:
         ...
 
 
     def complete_followup(self, *, attempt_id: str, student_id: str,
-                          class_id: str, revisit: bool = False) -> SubmissionResponse:
+                          class_id: str, revisit: bool = False,
+                          intent: str = "auto") -> SubmissionResponse:
         ...
 
 
@@ -281,8 +283,8 @@ class ReviewAndReportService(Protocol):
         student_id: str,
         class_id: str,
         policy: Optional[PolicyConfig] = None,
-        llm: LLMClient,
-    ) -> tuple[ReviewReport, ReviewPlan]:
+        llm: Optional[LLMClient] = None,
+    ) -> tuple[Optional[ReviewReport], Optional[ReviewPlan]]:
         ...
 
     def build_class_report(

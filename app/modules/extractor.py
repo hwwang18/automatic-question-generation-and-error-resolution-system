@@ -10,11 +10,14 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from difflib import SequenceMatcher
-from typing import Any, Optional
+import bisect
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from typing import Any, Callable, Optional
+
+from app.core.budget import PromptBudgetExceeded, fits_request
 from app.core.interfaces import AnchorLocator, LLMClient
 from app.core.schemas import (
     Anchor,
@@ -23,7 +26,7 @@ from app.core.schemas import (
     KPKind,
     SectionChunk,
 )
-from app.parsers.normalize import normalize_text
+from app.parsers.normalize import normalize_text, normalize_with_map
 
 try:
     from rapidfuzz import fuzz as _rf_fuzz
@@ -152,23 +155,34 @@ class _SectionOutcome:
     normalized: int = 0
     fuzzy: int = 0
     failed_quotes: int = 0
+    candidate_decisions: list[dict] = field(default_factory=list)
 
 
 def _ground_items(
     raw_items: list[dict[str, Any]],
     chunk: SectionChunk,
     locator: AnchorLocator,
+    decisions: Optional[list[dict]] = None,
+    round_number: int = 1,
 ) -> tuple[list[_GroundedCandidate], list[dict[str, Any]]]:
     grounded: list[_GroundedCandidate] = []
     missed: list[dict[str, Any]] = []
 
-    for item in raw_items:
+    for candidate_index, item in enumerate(raw_items, 1):
         title = str(item.get("title", "")).strip()
         summary = str(item.get("summary", "")).strip()
         quote = str(item.get("quote", "")).strip()
         if not title or not summary:
+            if decisions is not None:
+                decisions.append({"blocks": [b.block_id for b in chunk.blocks], "round": round_number, "candidate_index": candidate_index, "match": None, "reason": "missing_title_or_summary"})
             continue
         anchor = locator.locate_quote(quote, chunk.blocks) if quote else None
+        if anchor is not None:
+            origin = next((b for b in chunk.blocks if b.block_id == anchor.block_id and b.page == anchor.page), None)
+            if origin is not None:
+                anchor = anchor.model_copy(update={"start": anchor.start + origin.norm_start, "end": anchor.end + origin.norm_start})
+        if decisions is not None:
+            decisions.append({"blocks": [anchor.block_id] if anchor else [b.block_id for b in chunk.blocks], "round": round_number, "candidate_index": candidate_index, "match": anchor.match if anchor else None, "reason": None if anchor else ("quote_not_found" if quote else "missing_quote")})
         if anchor is None:
             missed.append(item)
             continue
@@ -204,6 +218,8 @@ def _process_single_chunk(
             temperature=0.2,
             run_id=run_id,
         )
+    except PromptBudgetExceeded:
+        raise
     except Exception:
         outcome.failed = True
         return outcome
@@ -213,7 +229,7 @@ def _process_single_chunk(
         return outcome
 
     outcome.had_raw_candidates = True
-    grounded, missed = _ground_items(raw_items, chunk, locator)
+    grounded, missed = _ground_items(raw_items, chunk, locator, outcome.candidate_decisions, 1)
 
     # §9.2：quote 未命中时最多定向重试 1 次
     if missed:
@@ -228,11 +244,13 @@ def _process_single_chunk(
                 run_id=run_id,
             )
             retry_items = _unwrap_items(retry_resp)
-            retry_grounded, retry_missed = _ground_items(retry_items, chunk, locator)
+            retry_grounded, retry_missed = _ground_items(retry_items, chunk, locator, outcome.candidate_decisions, 2)
             grounded.extend(retry_grounded)
             # 重试后仍未找回的数量计入失败引文
             still_failed = max(len(retry_missed), len(missed) - len(retry_grounded))
             outcome.failed_quotes += still_failed
+        except PromptBudgetExceeded:
+            raise
         except Exception:
             outcome.failed_quotes += len(missed)
 
@@ -318,6 +336,52 @@ def _merge_candidates_globally(
     return merged
 
 
+def _budget_chunks(chunk: SectionChunk, llm: LLMClient, course_name: str) -> list[SectionChunk]:
+    """Create transient slices; original parsed blocks remain available for persistence."""
+    system, user = _build_extract_prompts(chunk, course_name)
+    if sum(len(b.raw_text) for b in chunk.blocks) <= 1800 and fits_request(llm, system, user, 0.2):
+        return [chunk]
+    result = []
+    for block in chunk.blocks:
+        norm, mapping = normalize_with_map(block.raw_text)
+        start = 0
+        while start < len(block.raw_text):
+            lo, hi, best = 1, min(1800, len(block.raw_text) - start), 0
+            while lo <= hi:
+                size = (lo + hi) // 2
+                end = start + size
+                ns = bisect.bisect_left(mapping, start)
+                ne = bisect.bisect_left(mapping, end)
+                part = block.model_copy(update={"raw_text": block.raw_text[start:end], "norm_text": norm[ns:ne], "index_map": [x-start for x in mapping[ns:ne]], "raw_start": block.raw_start + start, "norm_start": block.norm_start + ns})
+                candidate = chunk.model_copy(update={"blocks": [part], "pages": [block.page]})
+                system, user = _build_extract_prompts(candidate, course_name)
+                if fits_request(llm, system, user, 0.2):
+                    best = size
+                    lo = size + 1
+                else:
+                    hi = size - 1
+            if not best:
+                raise PromptBudgetExceeded("Prompt overhead exceeds budget")
+            end = start + best
+            if end < len(block.raw_text) and best >= 200:
+                text = block.raw_text
+                floor = start + best // 2
+                for separators in ("\n\n", "\n", "\u3002\uff01\uff1f!?", "\uff1b;\uff0c,"):
+                    positions = [text.rfind(ch, floor, end) for ch in separators] if separators != "\n\n" else [text.rfind(separators, floor, end)]
+                    pos = max(positions)
+                    if pos >= floor:
+                        end = pos + (2 if separators == "\n\n" else 1)
+                        break
+            ns, ne = bisect.bisect_left(mapping, start), bisect.bisect_left(mapping, end)
+            part = block.model_copy(update={"raw_text": block.raw_text[start:end], "norm_text": norm[ns:ne], "index_map": [x-start for x in mapping[ns:ne]], "raw_start": block.raw_start + start, "norm_start": block.norm_start + ns})
+            result.append(chunk.model_copy(update={"blocks": [part], "pages": [block.page]}))
+            if end == len(block.raw_text):
+                break
+            start = end - min(100, best // 4)
+    return result
+
+
+
 class DefaultKnowledgeExtractor:
     """实现 app.core.interfaces.KnowledgeExtractor 协议的 A1 抽取器。"""
 
@@ -342,6 +406,7 @@ class DefaultKnowledgeExtractor:
         class_id: str,
         llm: LLMClient,
         locator: AnchorLocator,
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> tuple[list[KnowledgePoint], ExtractionMetrics]:
         return extract_knowledge_points(
             chunks,
@@ -353,6 +418,7 @@ class DefaultKnowledgeExtractor:
             course_name=self.course_name,
             dedup_threshold=self.dedup_threshold,
             run_id=self.run_id,
+            on_progress=on_progress,
         )
 
 
@@ -367,12 +433,19 @@ def extract_knowledge_points(
     course_name: str = "",
     dedup_threshold: float = 0.85,
     run_id: Optional[str] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[list[KnowledgePoint], ExtractionMetrics]:
     """从 SectionChunk 列表并发抽取知识点，返回去重后的 KnowledgePoint[] 与覆盖率统计。"""
     doc_id = chunks[0].document_id if chunks else ""
     metrics = ExtractionMetrics(document_id=doc_id, total_sections=len(chunks))
     if not chunks:
         return [], metrics
+
+    chunks = [part for chunk in chunks for part in _budget_chunks(chunk, llm, course_name)]
+    total = len(chunks)
+    metrics.total_sections = total
+    if on_progress is not None:
+        on_progress(0, total)
 
     def _run(chunk: SectionChunk) -> _SectionOutcome:
         return _process_single_chunk(
@@ -383,14 +456,29 @@ def extract_knowledge_points(
             run_id=run_id,
         )
 
-    if max_workers > 1 and len(chunks) > 1:
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(chunks))) as pool:
-            outcomes = list(pool.map(_run, chunks))
+    if max_workers > 1 and total > 1:
+        outcomes: list[_SectionOutcome] = [None] * total  # type: ignore[list-item]
+        done = 0
+        with ThreadPoolExecutor(max_workers=min(max_workers, total)) as pool:
+            future_to_idx = {
+                pool.submit(_run, chunk): idx
+                for idx, chunk in enumerate(chunks)
+            }
+            for fut in as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                outcomes[idx] = fut.result()
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
     else:
-        outcomes = [_run(c) for c in chunks]
+        outcomes = []
+        for idx, c in enumerate(chunks, 1):
+            outcomes.append(_run(c))
+            if on_progress is not None:
+                on_progress(idx, total)
 
     all_candidates: list[_GroundedCandidate] = []
-    for oc in outcomes:
+    for section, oc in enumerate(outcomes, 1):
         if oc.failed:
             metrics.sections_failed += 1
         elif oc.had_raw_candidates:
@@ -398,6 +486,8 @@ def extract_knowledge_points(
         else:
             metrics.sections_without_candidates += 1
 
+        for item in oc.candidate_decisions:
+            metrics.candidate_decisions.append({"section": section, **item})
         metrics.exact_count += oc.exact
         metrics.normalized_count += oc.normalized
         metrics.fuzzy_count += oc.fuzzy

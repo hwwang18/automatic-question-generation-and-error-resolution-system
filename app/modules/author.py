@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
 
+from app.core.budget import PromptBudgetExceeded, fits_request
 from app.core.ids import new_id
 from app.core.llm import LLMError
 from app.core.schemas import (
@@ -29,6 +30,7 @@ from app.core.schemas import (
 )
 from app.core.trace import NullTraceLogger, utcnow
 from app.core.validator import DeterministicQuestionValidator
+from app.parsers.normalize import normalize_text, normalize_with_map
 
 A2_PROMPT_VERSION = "A2_v2"
 A2_VARIANT_PROMPT_VERSION = "A2V_v2"
@@ -54,14 +56,16 @@ _A2_VARIANT_SYSTEM_PROMPT = (
 )
 
 
-def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None) -> str:
+def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None,
+                 limit_chars=MAX_SOURCE_CHARS, *, windows=None) -> str:
     lines: list[str] = []
-    remaining = MAX_SOURCE_CHARS
+    remaining = limit_chars
     for block in blocks:
         header = f"[第{block.page}页/{block.block_id}] "
         if remaining <= len(header):
             break
         raw = block.raw_text
+        start = 0
         limit = remaining - len(header)
         if kp and len(raw) > limit:
             anchor = next((a for a in kp.sources if a.match in ("exact", "normalized")
@@ -75,10 +79,39 @@ def _source_text(blocks: list[ParsedBlock], kp: KnowledgePoint | None = None) ->
                 raw = raw[start:start + limit]
         text = raw.strip()[:limit]
         if text:
+            if windows is not None:
+                left = start + len(raw) - len(raw.lstrip())
+                windows.append((block, left, left + len(text)))
             line = header + text
             lines.append(line)
             remaining -= len(line) + 1
     return "\n".join(lines)
+
+
+def _anchor_spans(kp, blocks):
+    """Map trusted normalized anchor positions back to raw block intervals."""
+    for block in blocks:
+        norm, offsets = normalize_with_map(block.raw_text)
+        for anchor in kp.sources:
+            if (not anchor.is_student_ready or (anchor.document_id, anchor.page, anchor.block_id)
+                    != (block.document_id, block.page, block.block_id)):
+                continue
+            quote = anchor.quote.strip()
+            target = normalize_text(quote)
+            if not target:
+                continue
+            start = anchor.start - block.norm_start
+            end = anchor.end - block.norm_start
+            if not (0 <= start < end <= len(norm) and norm[start:end] == target):
+                # Legacy offsets are recoverable only for an unambiguous match.
+                start = norm.find(target)
+                if start < 0 or norm.find(target, start + 1) >= 0:
+                    continue
+                end = start + len(target)
+            left, right = offsets[start], offsets[end - 1] + 1
+            raw = block.raw_text[left:right]
+            if raw == quote or (anchor.match == "normalized" and normalize_text(raw) == target):
+                yield block, left, right
 
 
 class DefaultQuestionAuthor:
@@ -107,9 +140,48 @@ class DefaultQuestionAuthor:
         llm,
         locator,
         run_id: Optional[str] = None,
+        decisions: Optional[list[dict]] = None,
     ) -> list[Question]:
         blocks = _relevant_blocks(kp, source_blocks)
-        if not blocks or not _source_text(blocks, kp) or n <= 0:
+
+        def skip(reason):
+            if decisions is not None:
+                decisions.append({"kp_id": kp.kp_id, "stage": "authoring",
+                                  "status": "skipped", "reason": reason})
+
+        spans = list(_anchor_spans(kp, blocks))
+        if not spans or n <= 0:
+            skip("no_source")
+            return []
+
+        # Keep the original blocks for quote offsets. Only shrink the prompt window.
+        low, high = 1, MAX_SOURCE_CHARS
+        prompt = None
+        while low <= high:
+            limit = high if high == MAX_SOURCE_CHARS else (low + high) // 2
+            windows = []
+            source = _source_text(blocks, kp, limit, windows=windows)
+            candidate = self._build_generation_prompt(kp, blocks, n, source=source)
+            if fits_request(llm, _A2_SYSTEM_PROMPT, candidate, 0.8):
+                if any(block is origin and left <= start and end <= right
+                       for block, left, right in windows for origin, start, end in spans):
+                    prompt = candidate
+                low = limit + 1
+            else:
+                high = limit - 1
+        if prompt is None:
+            # A centered window can cut the end of a long quote or omit a later block.
+            for block, start, end in spans:
+                quote = block.raw_text[start:end]
+                source = f"[第{block.page}页/{block.block_id}] {quote}"
+                if len(source) > MAX_SOURCE_CHARS:
+                    continue
+                candidate = self._build_generation_prompt(kp, blocks, n, source=source)
+                if fits_request(llm, _A2_SYSTEM_PROMPT, candidate, 0.8):
+                    prompt = candidate
+                    break
+        if prompt is None:
+            skip("prompt_budget_exceeded")
             return []
 
         run_id = run_id or self.trace.new_run_id("A2")
@@ -123,10 +195,13 @@ class DefaultQuestionAuthor:
                     module="A2",
                     prompt_version=A2_PROMPT_VERSION,
                     system_prompt=_A2_SYSTEM_PROMPT,
-                    user_prompt=self._build_generation_prompt(kp, blocks, n),
+                    user_prompt=prompt,
                     temperature=0.8,
                     run_id=run_id,
                 )
+            except PromptBudgetExceeded:
+                skip("prompt_budget_exceeded")
+                return accepted
             except LLMError as exc:
                 self._trace_validation(
                     run_id,
@@ -144,12 +219,18 @@ class DefaultQuestionAuthor:
 
             rejected_this_round: list[Question] = []
             for index, raw in enumerate(raw_items):
+                candidate_id = self._next_qid(kp.kp_id, index)
+                decision = {"kp_id": kp.kp_id, "candidate_id": candidate_id,
+                            "round": _round + 1, "index": index, "match": None,
+                            "passed": False, "reason": "invalid_structure_or_quote"}
+                if decisions is not None:
+                    decisions.append(decision)
                 question = self._coerce_question(
                     raw,
                     kp,
                     blocks,
                     locator,
-                    q_id=self._next_qid(kp.kp_id, index),
+                    q_id=candidate_id,
                 )
                 if question is None:
                     self._trace_validation(run_id, module="A2", q=None, passed=False,
@@ -170,6 +251,8 @@ class DefaultQuestionAuthor:
                     detail="；".join(result.failed_rules),
                     prompt_version=A2_PROMPT_VERSION,
                 )
+                decision.update(match=question.evidence.match, passed=result.passed,
+                                reason="；".join(result.failed_rules))
                 if result.passed:
                     accepted.append(question)
                     accepted_stems.append(question.stem)
@@ -190,6 +273,8 @@ class DefaultQuestionAuthor:
                 if question.stem in {item.stem for item in questions}:
                     continue
                 questions.append(question.model_copy(update={"status": "needs_review"}))
+        if not questions:
+            skip("no_valid_candidate")
         return questions
 
     def generate_variant(
@@ -209,7 +294,15 @@ class DefaultQuestionAuthor:
             return None
 
         run_id = run_id or self.trace.new_run_id("A2V")
-        seen = [stem for stem in seen_stems if stem] + [original_question.stem]
+
+        seen = [stem for stem in seen_stems[-20:] if stem]
+        while True:
+            prompt = self._build_variant_prompt(kp, blocks, original_question, target_axis, seen)
+            if fits_request(llm, _A2_VARIANT_SYSTEM_PROMPT, prompt, 0.7):
+                break
+            if not seen:
+                raise ValueError("原题和证据超过变式生成的上下文预算")
+            seen.pop(0)
 
         for _round in range(MAX_ROUNDS):
             try:
@@ -217,9 +310,7 @@ class DefaultQuestionAuthor:
                     module="A2",
                     prompt_version=A2_VARIANT_PROMPT_VERSION,
                     system_prompt=_A2_VARIANT_SYSTEM_PROMPT,
-                    user_prompt=self._build_variant_prompt(
-                        kp, blocks, original_question, target_axis, seen
-                    ),
+                    user_prompt=prompt,
                     temperature=0.7,
                     run_id=run_id,
                 )
@@ -259,7 +350,7 @@ class DefaultQuestionAuthor:
                 question,
                 kp,
                 blocks,
-                seen,
+                [*seen, original_question.stem],
                 locator=locator,
             )
             self._trace_validation(
@@ -279,13 +370,13 @@ class DefaultQuestionAuthor:
     # Prompt 构造
     # ------------------------------------------------------------------
     def _build_generation_prompt(
-        self, kp: KnowledgePoint, blocks: list[ParsedBlock], n: int
+        self, kp: KnowledgePoint, blocks: list[ParsedBlock], n: int, *, source=None
     ) -> str:
         return (
             f"目标知识点：{kp.title}\n"
             f"难度：{kp.difficulty}\n\n"
             "只能使用下面的原文，不得引入外部知识：\n"
-            f'"""\n{_source_text(blocks, kp)}\n"""\n\n'
+            f'"""\n{source if source is not None else _source_text(blocks, kp)}\n"""\n\n'
             f"生成 {n} 道四选一单选题，要求：\n"
             "1. 4 个互不重复的选项，1 个正确、3 个干扰；每个干扰项写 why_wrong（学生为什么会这样想）。\n"
             "2. 必须给出 evidence_quote，逐字出现在上面原文中；只输出 quote，不要输出 start/end。\n"

@@ -1,0 +1,26 @@
+14e85ae6fcd6cb4e76a21f330299eaaef7d3c16d
+fcbe119ca5ad8cb2e8faf7768fbf28d76614174bbed77a3dbba628066a55a541  deploy/candidate.sha256
+Tracked working-tree copy (expected failure)
+ModuleNotFoundError: No module named 'app.ui.registration'
+ModuleNotFoundError: No module named 'app.ui.registration'
+Modified files compared to HEAD
+35	0	app/parsers/pdf.py
+6	1	app/ui/context_processors.py
+14	2	app/ui/teacher.py
+11	1	app/ui/templates/base.html
+1	1	app/ui/templates/teacher/dashboard.html
+22	0	tests/test_parsers.py
+Added files, including R0 test
+app/ui/classrooms.py
+app/ui/registration.py
+app/ui/templates/teacher/create_class.html
+app/ui/templates/teacher/manage_class.html
+app/ui/templates/teacher/register.html
+tests/test_classrooms.py
+tests/test_delivery_pages.py
+tests/test_registration.py
+Export guards (each returned nonzero, no partial output)
+FileNotFoundError: [Errno 2] No such file or directory: '<temp>/negative/src/app/ui/registration.py'
+ValueError: Unsafe candidate path: app/ui/registration.py
+ValueError: Candidate changed: app/ui/registration.py
+130 files, exact set and byte comparison OK. No symlinks or common key pattern hits. API placeholder OK.

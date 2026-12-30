@@ -20,6 +20,7 @@ from app.ui import auth as auth_views
 urlpatterns = [
     path("", auth_views.home, name="home"),
     path("login/", auth_views.login_view, name="login"),
+    path("password/change/", auth_views.password_change, name="password_change"),
     path("logout/", auth_views.logout_view, name="logout"),
 ]
 

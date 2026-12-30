@@ -1,5 +1,5 @@
 <aside id="question-rail" class="nav-panel" aria-label="应做题目清单"
-       hx-get="{% url 'student_rail' classroom.class_id %}?current={{ rail.current_q_id|default:'' }}"
+       hx-get="{% url 'student_rail' classroom.class_id %}?current={{ rail.current_q_id|urlencode }}&amp;doc={{ rail.doc_filter|urlencode }}&amp;page={{ rail.page }}"
        hx-trigger="rail-refresh from:body"
        hx-swap="outerHTML">
       <div class="nav-panel__head">
@@ -39,13 +39,20 @@
                data-state="todo"
                data-variant="1"
                href="{{ item.url }}"
-               title="{{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}">
+               title="{{ item.number }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}">
               ★ {{ item.number }}
             </a>
           {% endfor %}
         </div>
         {% endif %}
 
+        {% if rail.pages > 1 %}
+        <nav aria-label="题单分页">
+          {% if rail.page > 1 %}<a href="?doc={{ rail.doc_filter|urlencode }}&amp;page={{ rail.page|add:'-1' }}">上一页</a>{% endif %}
+          <span>{{ rail.page }} / {{ rail.pages }}</span>
+          {% if rail.page < rail.pages %}<a href="?doc={{ rail.doc_filter|urlencode }}&amp;page={{ rail.page|add:'1' }}">下一页</a>{% endif %}
+        </nav>
+        {% endif %}
         {% if rail.items %}
         <div class="rail-controls">
           <div class="rail-filters" role="group" aria-label="状态筛选">
@@ -67,7 +74,7 @@
             <li data-state="{{ item.state }}" data-variant="0" data-doc="{{ item.doc_id }}">
               <a class="q-tile q-tile--{{ item.state }} {% if item.is_current %}q-tile--current{% endif %}"
                  href="{{ item.url }}"
-                 title="{{ item.number }} · {{ item.kp_title }}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}"
+                 title="第 {{ item.number }} 题{% if item.doc_name %} · {{ item.doc_name }}{% endif %}"
                  {% if item.is_current %}aria-current="page"{% endif %}>{{ item.number }}</a>
             </li>
           {% endfor %}
@@ -81,7 +88,7 @@
                  {% if item.is_current %}aria-current="page"{% endif %}>
                 <span class="rail-dot" aria-hidden="true">{% if item.state == 'correct' %}✓{% elif item.state == 'wrong' %}✗{% else %}{{ item.number }}{% endif %}</span>
                 <span class="rail-item__body">
-                  <span class="rail-item__title">{{ item.number }} · {{ item.kp_title }}</span>
+                  <span class="rail-item__title">第 {{ item.number }} 题</span>
                   <span class="rail-item__meta">{% if item.state == 'correct' %}已答对{% elif item.state == 'wrong' %}已答错{% else %}未做{% endif %}{% if item.doc_name %} · {{ item.doc_name }}{% endif %}</span>
                 </span>
               </a>

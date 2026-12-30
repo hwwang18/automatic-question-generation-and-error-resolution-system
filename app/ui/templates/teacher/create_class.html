@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}新建班级{% endblock %}
+{% block topbar_breadcrumb %}班级管理 / 新建班级{% endblock %}
+{% block content %}
+<section class="page" style="max-width:620px;margin:auto">
+  <div class="panel">
+    <div class="section-head"><h1>新建班级</h1></div>
+    <p class="alert alert--info">选择一门已有课程，或填写新课程名称。新班级的学生、课件和题库独立管理。</p>
+    <form method="post">
+      {% csrf_token %}
+      {% for error in form.non_field_errors %}<p class="alert alert--error" role="alert">{{ error }}</p>{% endfor %}
+      {% for field in form %}
+      <div class="field">
+        {{ field.label_tag }}{{ field }}
+        {% if field.errors %}<div class="alert alert--error" role="alert" id="{{ field.auto_id }}_error">{{ field.errors|join:" " }}</div>{% endif %}
+      </div>
+      {% endfor %}
+      <button class="button" type="submit">创建班级</button>
+      <a class="button button--secondary" href="{% if nav_sidebar_class_id %}{% url 'teacher_manage_class' nav_sidebar_class_id %}{% else %}{% url 'teacher_dashboard' %}{% endif %}">取消</a>
+    </form>
+  </div>
+</section>
+{% endblock %}
